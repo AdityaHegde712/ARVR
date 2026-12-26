@@ -1,7 +1,7 @@
 # Track A — AR Foundation, Anchor Stability & Depth Ground Truth
 
 **Owner:** Aditya (Repo Owner)  
-**Branch:** `track/ar-foundation` (branched from `main`, rebased onto `origin/main`, PRs into `main`)  
+**Branch:** `feat/ar-foundation` (branched from `main`, rebased onto `origin/main`, PRs into `main`)  
 **Owned Directories:**
 - `app/src/main/java/com/arvr/app/ar/`
 - `app/src/test/java/com/arvr/app/ar/`

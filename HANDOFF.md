@@ -60,4 +60,4 @@
 
 ## Immediate next action
 
-> Pull latest `main`, create your track branch (`track/ar-foundation` for Aditya or `track/catalog-ui` for Mir), and start Phase 1 in your track artifact.
+> Pull latest `main`, create your feature branch (`feat/ar-foundation` for Aditya or `feat/catalog-ui` for Mir), and start Phase 1 in your track artifact.

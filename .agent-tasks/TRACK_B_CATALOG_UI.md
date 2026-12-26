@@ -1,7 +1,7 @@
 # Track B — Furniture Catalog, Online Search, 3D Sourcing & UI
 
 **Owner:** Mir (Collaborator)  
-**Branch:** `track/catalog-ui` (branched from `main`, rebased onto `origin/main`, PRs into `main`)  
+**Branch:** `feat/catalog-ui` (branched from `main`, rebased onto `origin/main`, PRs into `main`)  
 **Owned Directories:**
 - `app/src/main/java/com/arvr/app/model/`
 - `app/src/main/java/com/arvr/app/ui/`

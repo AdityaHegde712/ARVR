@@ -29,7 +29,7 @@ To eliminate merge conflicts, work is divided into two non-overlapping tracks be
    - Track A: Validate multi-object (4+) stability and metric scaling.
    - Track B: Integrate image-to-3D backend worker behind `ModelProvider`.
 4. **Phase 4 — Integration & Release Prep**
-   - Merge Track A (`track/ar-foundation`) and Track B (`track/catalog-ui`) into `main` via PRs.
+   - Merge Track A (`feat/ar-foundation`) and Track B (`feat/catalog-ui`) into `main` via PRs.
    - Run `:app:testDebugUnitTest`, `:app:assembleDebug`, and on-device smoke walkthrough.
 
 ---

@@ -8,11 +8,12 @@ description: Project-specific Full Mode Git workflow for ARVR. Central branch is
 ## 1. Branch Architecture
 This repository uses a two-tier `main`-central workflow (no `dev` branch):
 - `main`: Central canonical and integration branch.
-- Feature branches: Short-lived branches created off `main` (e.g., `track/ar-foundation`, `track/catalog-ui`, `feat/<name>`, `fix/<name>`).
+- Feature branches: Short-lived branches created off `main` using standard conventional prefixes (e.g., `feat/<feature-name>`, `fix/<bug-name>`, `refactor/<area>`, `docs/<topic>`).
 
 **Invariants**:
 - Do not commit code changes directly to `main` (exception: explicit owner-approved baseline or docs-only commits).
 - All feature branches must branch off `main`.
+- **Branch naming rule**: Always use standard conventional prefixes (`feat/`, `fix/`, `refactor/`, `test/`, `docs/`, `chore/`). **Never use `track/`** as a branch prefix.
 - All rebases must target `origin/main`.
 - All pull requests must target `main`.
 - Agents must never merge branches locally or remotely. Humans review and merge PRs on GitHub.
@@ -33,7 +34,7 @@ If changes consist **exclusively** of documentation (`*.md`, `docs/*`, `.agent-t
 1. `git fetch origin`
 2. `git checkout main`
 3. `git pull origin main`
-4. `git checkout -b feat/<feature-name> main` (or `track/<track-name>`)
+4. `git checkout -b feat/<feature-name> main` (use standard conventional prefixes like `feat/`, `fix/`, `refactor/`, `docs/` — never `track/`)
 
 ---
 
