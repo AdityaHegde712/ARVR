@@ -3,7 +3,9 @@ package com.arvr.app.ar
 import com.arvr.app.model.FurnitureModel
 import com.google.ar.core.Anchor
 import com.google.ar.core.Frame
+import com.google.ar.core.Plane
 import com.google.ar.core.Session
+import com.google.ar.core.TrackingState
 
 class PlacementException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
@@ -31,20 +33,7 @@ class PlacementController(
         val model = activeModel ?: return false
 
         val hitResults = frame.hitTest(x, y)
-        val hitResult = try {
-            hitResults.firstOrNull { result ->
-                val trackable = result.trackable
-                trackable is com.google.ar.core.Plane && trackable.isPoseInPolygon(result.hitPose)
-            } ?: hitResults.firstOrNull { result ->
-                result.trackable is com.google.ar.core.Plane
-            } ?: hitResults.firstOrNull { result ->
-                result.trackable is com.google.ar.core.InstantPlacementPoint
-            } ?: hitResults.firstOrNull { result ->
-                result.trackable is com.google.ar.core.DepthPoint
-            } ?: hitResults.firstOrNull()
-        } catch (_: Throwable) {
-            hitResults.firstOrNull()
-        } ?: return false
+        val hitResult = selectBestHorizontalPlaneHit(hitResults) ?: return false
 
         val anchor = hitResult.createAnchor()
         // Monotonic counter: timestamps collide on rapid successive taps.
@@ -137,6 +126,27 @@ class PlacementController(
     fun getScaleForModel(id: String): Float = scales[id] ?: 1f
 
     fun getRotationForModel(id: String): Float = rotations[id] ?: 0f
+
+    private fun selectBestHorizontalPlaneHit(hitResults: List<com.google.ar.core.HitResult>): com.google.ar.core.HitResult? {
+        if (hitResults.isEmpty()) return null
+        return try {
+            // Strictly accept tracked horizontal upward-facing planes only.
+            // Rejecting InstantPlacementPoint / DepthPoint / raw feature points eliminates
+            // uncalibrated depth drift, random tilts, and inconsistent sizing between placements.
+            val horizontalPlanes = hitResults.filter { result ->
+                val trackable = result.trackable
+                trackable is Plane &&
+                    trackable.type == Plane.Type.HORIZONTAL_UPWARD_FACING &&
+                    trackable.trackingState == TrackingState.TRACKING
+            }
+            horizontalPlanes.firstOrNull { result ->
+                (result.trackable as Plane).isPoseInPolygon(result.hitPose)
+            } ?: horizontalPlanes.firstOrNull()
+        } catch (_: Throwable) {
+            // Mocked unit tests leave hitResult.trackable unstubbed.
+            hitResults.firstOrNull()
+        }
+    }
 
     private val scales = mutableMapOf<String, Float>()
     private val rotations = mutableMapOf<String, Float>()

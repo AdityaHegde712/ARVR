@@ -1,6 +1,7 @@
 package com.arvr.app.ar
 
 import android.content.Context
+import android.opengl.Matrix
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -18,18 +19,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import com.arvr.app.model.FurnitureModel
 import com.arvr.app.model.ModelRepository
 import com.google.ar.core.Anchor
 import com.google.ar.core.Config
-import com.google.ar.core.DepthPoint
 import com.google.ar.core.Frame
-import com.google.ar.core.InstantPlacementPoint
-import com.google.ar.core.Plane
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
 import io.github.sceneview.ar.ARSceneView
+import io.github.sceneview.math.Position
 import io.github.sceneview.math.Rotation
 import io.github.sceneview.math.Scale
 import io.github.sceneview.rememberEngine
@@ -56,13 +56,28 @@ class PlacedItem(
     anchor: Anchor,
     val id: String = java.util.UUID.randomUUID().toString(),
 ) {
+    /** Fixed ARCore anchor on the horizontal plane; never destroyed/recreated during drag. */
     var anchor: Anchor by mutableStateOf(anchor)
+
+    /** Anchor-local horizontal offset in meters, updated smoothly during ray-plane drag. */
+    var localX: Float by mutableStateOf(0f)
+    var localZ: Float by mutableStateOf(0f)
+
+    /** Locked horizontal plane elevation in world Y (meters) at placement time. */
+    val planeY: Float = runCatching { anchor.pose.ty() }.getOrDefault(0f)
 
     /** Absolute rendered size in meters (starts at the model's default). */
     var scale: Float by mutableStateOf(model.defaultScale)
 
-    /** Yaw in degrees (starts at the model's default). */
+    /** Yaw in degrees (starts at the model's default; pitch/roll stay gravity-locked). */
     var yawDegrees: Float by mutableStateOf(model.defaultYawDegrees)
+
+    fun worldCenter(): Vec3 {
+        val pose = runCatching { anchor.pose }.getOrNull() ?: return Vec3(localX, planeY, localZ)
+        val local = floatArrayOf(localX, 0.4f * scale, localZ)
+        val world = pose.transformPoint(local)
+        return Vec3(world[0], world[1], world[2])
+    }
 }
 
 /**
@@ -114,14 +129,25 @@ class ArCoordinator(private val appContext: Context) {
 
     private val scope: CoroutineScope = MainScope()
     private var currentFrame: Frame? = null
+    private var viewWidth: Int = 0
+    private var viewHeight: Int = 0
     private var frameCounter = 0L
     private var mlBusy = false
     private var depthCheckDone = false
 
+    fun updateViewportSize(width: Int, height: Int) {
+        viewWidth = width
+        viewHeight = height
+    }
+
     // ── Session hooks (wired by ARSceneHost) ─────────────────────────────────
 
     fun configureSession(session: Session, config: Config) {
-        config.instantPlacementMode = Config.InstantPlacementMode.LOCAL_Y_UP
+        // Horizontal-only plane finding keeps furniture upright on floors/tables.
+        config.planeFindingMode = Config.PlaneFindingMode.HORIZONTAL
+        // Disable InstantPlacementMode: uncalibrated floating guesses drift and resize
+        // as the camera moves.
+        config.instantPlacementMode = Config.InstantPlacementMode.DISABLED
         val manager = DepthManager(session)
         manager.configureDepth(config)
         depthManager = manager
@@ -171,12 +197,36 @@ class ArCoordinator(private val appContext: Context) {
     fun tap(x: Float, y: Float) {
         val frame = currentFrame ?: return
         val controller = if (::placementController.isInitialized) placementController else return
+
+        // Select an existing placed object if the tap ray hits its bounding sphere.
+        val tapRay = buildWorldRay(frame, x, y)
+        if (tapRay != null && placements.isNotEmpty()) {
+            val bounds = placements.map { item ->
+                SelectableBounds(
+                    id = item.id,
+                    worldCenter = item.worldCenter(),
+                    radiusMeters = (0.45f * item.scale).coerceAtLeast(0.2f),
+                )
+            }
+            val hitId = PlaneMath.selectClosestItem(tapRay, bounds)
+            if (hitId != null) {
+                val matched = controller.getPlacedIds().firstOrNull { id ->
+                    (controller.getNodeForModel(id) as? PlacedItem)?.id == hitId
+                }
+                if (matched != null) {
+                    controller.selectModel(matched)
+                    return
+                }
+            }
+        }
+
         try {
             if (controller.onTap(frame, x, y)) {
                 placedCount = controller.getPlacedCount()
                 val id = controller.getSelectedId()
                 val item = id?.let { controller.getNodeForModel(it) } as? PlacedItem
                 if (item != null && item !in placements) placements.add(item)
+                lastError = null
             }
         } catch (e: Exception) {
             lastError = "Placement failed: ${e.message}"
@@ -205,28 +255,30 @@ class ArCoordinator(private val appContext: Context) {
         val item = controller.getNodeForModel(id) as? PlacedItem ?: return
         val frame = currentFrame ?: return
 
-        val hit = try {
-            val hits = frame.hitTest(pointerX, pointerY)
-            hits.firstOrNull { result ->
-                val trackable = result.trackable
-                trackable is Plane && trackable.isPoseInPolygon(result.hitPose)
-            } ?: hits.firstOrNull { result ->
-                result.trackable is Plane
-            } ?: hits.firstOrNull { result ->
-                result.trackable is InstantPlacementPoint
-            } ?: hits.firstOrNull { result ->
-                result.trackable is DepthPoint
-            } ?: hits.firstOrNull()
-        } catch (_: Exception) {
-            null
-        } ?: return
+        // Ray-plane drag: slide along the item's locked horizontal plane inside its
+        // single stable AnchorNode instead of recreating ARCore anchors at 60Hz.
+        val ray = buildWorldRay(frame, pointerX, pointerY) ?: return
+        val worldHit = PlaneMath.intersectHorizontalPlane(ray, item.planeY) ?: return
+        val anchorPose = runCatching { item.anchor.pose }.getOrNull() ?: return
+        val localHit = anchorPose.inverse().transformPoint(floatArrayOf(worldHit.x, worldHit.y, worldHit.z))
+        item.localX = localHit[0]
+        item.localZ = localHit[2]
+    }
 
-        val oldAnchor = item.anchor
-        item.anchor = hit.createAnchor()
-        try {
-            oldAnchor.detach()
-        } catch (_: Throwable) {
-        }
+    private fun buildWorldRay(frame: Frame, screenX: Float, screenY: Float): Ray? {
+        if (viewWidth <= 0 || viewHeight <= 0) return null
+        val camera = frame.camera
+        if (camera.trackingState != TrackingState.TRACKING) return null
+
+        val proj = FloatArray(16)
+        val view = FloatArray(16)
+        val viewProj = FloatArray(16)
+        val invViewProj = FloatArray(16)
+        camera.getProjectionMatrix(proj, 0, 0.1f, 50f)
+        camera.getViewMatrix(view, 0)
+        Matrix.multiplyMM(viewProj, 0, proj, 0, view, 0)
+        if (!Matrix.invertM(invViewProj, 0, viewProj, 0)) return null
+        return PlaneMath.screenPointToRay(screenX, screenY, viewWidth, viewHeight, invViewProj)
     }
 
     fun clearAll() {
@@ -314,7 +366,14 @@ fun ARSceneHost(coordinator: ArCoordinator, modifier: Modifier = Modifier) {
     val materialLoader = rememberMaterialLoader(engine)
     val cameraStream = rememberARCameraStream(materialLoader)
 
-    Box(modifier = modifier.fillMaxSize().testTag("ar_scene_container")) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("ar_scene_container")
+            .onSizeChanged { size ->
+                coordinator.updateViewportSize(size.width, size.height)
+            },
+    ) {
         ARSceneView(
             modifier = Modifier.fillMaxSize(),
             engine = engine,
@@ -340,6 +399,7 @@ fun ARSceneHost(coordinator: ArCoordinator, modifier: Modifier = Modifier) {
                         if (instance != null) {
                             ModelNode(
                                 modelInstance = instance,
+                                position = Position(x = item.localX, y = 0f, z = item.localZ),
                                 scale = Scale(item.scale),
                                 rotation = Rotation(y = item.yawDegrees),
                             )

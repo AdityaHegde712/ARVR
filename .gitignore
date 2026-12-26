@@ -52,7 +52,11 @@ ehthumbs.db
 Thumbs.db
 
 # Agent state & local tooling artifacts
-.agent-tasks/
+.agent-tasks/*
+!.agent-tasks/PLAN.md
+!.agent-tasks/DECISIONS.md
+!.agent-tasks/TRACK_A_AR_FOUNDATION.md
+!.agent-tasks/TRACK_B_CATALOG_UI.md
 .host-logs/
 .compactions/
 temp/
