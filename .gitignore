@@ -65,3 +65,7 @@ app/src/main/assets/ml/depth_anything_v2_small_float.tflite
 
 # Legacy web app
 legacy-web-app/
+
+# Local room captures & benchmark datasets (do not commit personal photos)
+data/
+benchmark_out/

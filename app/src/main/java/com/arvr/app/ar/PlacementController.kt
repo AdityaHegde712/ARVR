@@ -3,7 +3,9 @@ package com.arvr.app.ar
 import com.arvr.app.model.FurnitureModel
 import com.google.ar.core.Anchor
 import com.google.ar.core.Frame
+import com.google.ar.core.HitResult
 import com.google.ar.core.Plane
+import com.google.ar.core.Pose
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
 
@@ -23,6 +25,10 @@ class PlacementController(
     /** Optional hook for the render layer to tear down the node created by [nodeFactory]. */
     var nodeDisposer: ((Any) -> Unit)? = null
 
+    /** Diagnostic summary of the most recent tap hit-test (for on-device debugging HUD). */
+    var lastHitSummary: String? = null
+        private set
+
     fun setActiveModel(model: FurnitureModel?) {
         activeModel = model
     }
@@ -30,12 +36,19 @@ class PlacementController(
     fun getActiveModel(): FurnitureModel? = activeModel
 
     fun onTap(frame: Frame, x: Float, y: Float): Boolean {
-        val model = activeModel ?: return false
+        val model = activeModel ?: run {
+            lastHitSummary = "No furniture model selected"
+            return false
+        }
 
         val hitResults = frame.hitTest(x, y)
-        val hitResult = selectBestHorizontalPlaneHit(hitResults) ?: return false
+        val selection = selectBestHit(hitResults) ?: run {
+            lastHitSummary = "No horizontal plane at tap (${hitResults.size} raw hits)"
+            return false
+        }
 
-        val anchor = hitResult.createAnchor()
+        val anchor = selection.hitResult.createAnchor()
+        lastHitSummary = selection.label
         // Monotonic counter: timestamps collide on rapid successive taps.
         val id = "${model.id}_${placementCounter++}"
         placedModels[id] = anchor
@@ -127,12 +140,15 @@ class PlacementController(
 
     fun getRotationForModel(id: String): Float = rotations[id] ?: 0f
 
-    private fun selectBestHorizontalPlaneHit(hitResults: List<com.google.ar.core.HitResult>): com.google.ar.core.HitResult? {
+    private data class HitSelection(
+        val hitResult: HitResult,
+        val label: String,
+    )
+
+    private fun selectBestHit(hitResults: List<HitResult>): HitSelection? {
         if (hitResults.isEmpty()) return null
         return try {
-            // Strictly accept tracked horizontal upward-facing planes only.
-            // Rejecting InstantPlacementPoint / DepthPoint / raw feature points eliminates
-            // uncalibrated depth drift, random tilts, and inconsistent sizing between placements.
+            // ARCore Depth API is disabled; only accept tracked horizontal upward-facing planes.
             val horizontalPlanes = hitResults.filter { result ->
                 val trackable = result.trackable
                 trackable is Plane &&
@@ -141,11 +157,34 @@ class PlacementController(
             }
             horizontalPlanes.firstOrNull { result ->
                 (result.trackable as Plane).isPoseInPolygon(result.hitPose)
-            } ?: horizontalPlanes.firstOrNull()
+            }?.let { return HitSelection(it, label = "Placed on horizontal plane") }
+
+            horizontalPlanes.firstOrNull()?.let {
+                return HitSelection(it, label = "Placed on plane extent")
+            }
+
+            null
         } catch (_: Throwable) {
             // Mocked unit tests leave hitResult.trackable unstubbed.
-            hitResults.firstOrNull()
+            HitSelection(hitResults.first(), label = "Placed (mock)")
         }
+    }
+
+    /** Places a model directly at a gravity-aligned world point (used by keyframe floor fallback). */
+    fun placeAtWorldPoint(x: Float, y: Float, z: Float, label: String = "Placed on keyframe floor"): Boolean {
+        val model = activeModel ?: run {
+            lastHitSummary = "No furniture model selected"
+            return false
+        }
+        val anchor = session.createAnchor(Pose.makeTranslation(x, y, z))
+        lastHitSummary = label
+        val id = "${model.id}_${placementCounter++}"
+        placedModels[id] = anchor
+        selectedId = id
+        scales[id] = model.defaultScale
+        rotations[id] = Math.toRadians(model.defaultYawDegrees.toDouble()).toFloat()
+        placedNodes[id] = nodeFactory(anchor)
+        return true
     }
 
     private val scales = mutableMapOf<String, Float>()

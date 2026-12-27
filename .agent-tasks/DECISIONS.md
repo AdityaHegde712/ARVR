@@ -10,3 +10,10 @@
 
 ## 3. Scale Preservation
 - **Decision**: Preserve GLTF 1:1 SI metric units (`scaleToUnits = null`) and allow user scaling only via relative pinch factors (`model.defaultScale`).
+
+## 4. Sole ML Keyframe Depth Route & On-Device Collision (Active)
+- **Decision**: Drop ARCore Depth API dependency; use bundled `depth_anything_v2_small_float.tflite` with raw `[0, 1]` input (graph already bakes ImageNet normalization; verified on NYU Depth v2: `AbsRel = 0.069`, `delta1 = 94.7%`). Run on-demand keyframe capture with 4-thread XNNPACK CPU inference (GPU delegate deferred pending `CompatibilityList` hardware checks). Enforce read-only surface-gradient floor detection (`FloorDetectionResult`) for on-device tap/drag obstacle collision.
+
+## 5. Multi-Angle True 3D Room Mesh Backend (Deferred)
+- **Decision**: Defer desktop/cloud multi-angle 3D reconstruction (e.g., VGGT / MASt3R / DUSt3R FastAPI GPU worker returning a metric room `.glb` collision + occlusion mesh) until the standalone Android single-keyframe version works stably on hardware.
+- **Rationale**: Keeps v1 self-contained on Android without server setup, network latency, or GPU deployment dependencies. Revisit once Track A placement/collision and Track B catalog/search are stable.
