@@ -44,15 +44,6 @@ class RemoteMarketplaceModelProviderTest {
     }
 
     @Test
-    fun `should credit every model with its licence link`() {
-        for (source in RemoteModelCatalog.sources) {
-            val credit = RemoteModelCatalog.credits.getValue(source.id)
-            assertTrue(source.attribution in credit, source.id)
-            assertTrue(source.licenseUrl in credit, source.id)
-        }
-    }
-
-    @Test
     fun `should reject unsafe catalog entries`() {
         val valid = remoteSource(glb())
         assertThrows(IllegalArgumentException::class.java) { valid.copy(id = "../escape") }

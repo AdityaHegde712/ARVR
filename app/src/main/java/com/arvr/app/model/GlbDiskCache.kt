@@ -79,7 +79,7 @@ class GlbDiskCache(
             try {
                 readCached(source) ?: download(source).also { store(source, it) }
             } catch (e: IOException) {
-                throw ModelLoadException("Could not load ${source.name}: ${e.message}", e)
+                throw ModelLoadException("Could not download ${source.name}. Check your connection and try again.", e)
             }
         }
     }

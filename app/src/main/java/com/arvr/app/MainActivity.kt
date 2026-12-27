@@ -48,7 +48,7 @@ import com.arvr.app.model.FurnitureModel
 import com.arvr.app.model.GlbDiskCache
 import com.arvr.app.model.LocalAssetModelProvider
 import com.arvr.app.model.RemoteMarketplaceModelProvider
-import com.arvr.app.model.RemoteModelCatalog
+import com.arvr.app.model.modelCredits
 import com.arvr.app.ui.CrosshairOverlay
 import com.arvr.app.ui.DepthToggle
 import com.arvr.app.ui.ErrorOverlay
@@ -56,6 +56,7 @@ import com.arvr.app.ui.ModelPickerSheet
 import com.arvr.app.ui.ModelPickerState
 import com.arvr.app.ui.ModelSelection
 import com.arvr.app.ui.TopBar
+import com.arvr.app.ui.modelThumbnails
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -255,7 +256,8 @@ private fun ArExperience() {
                             placementMode = false
                             selection.select(id)
                         },
-                        credits = RemoteModelCatalog.credits,
+                        credits = modelCredits,
+                        thumbnails = modelThumbnails,
                         loadingId = selection.loadingId,
                         errorMessage = selection.errorMessage,
                     )

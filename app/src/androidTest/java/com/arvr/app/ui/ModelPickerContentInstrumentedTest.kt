@@ -12,6 +12,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.arvr.app.model.FurnitureModel
+import com.arvr.app.model.ModelCredit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -77,13 +78,13 @@ class ModelPickerContentInstrumentedTest {
                 state = state,
                 onDismiss = {},
                 onSelect = { picked += it },
-                credits = mapOf("pouf" to "Credit line"),
+                credits = mapOf("pouf" to ModelCredit("Credit line", "https://example.invalid/licence")),
                 loadingId = "vase",
                 errorMessage = "Could not load",
             )
         }
 
-        composeRule.onNodeWithText("Credit line").assertIsDisplayed()
+        composeRule.onNodeWithText("Credit line · Licence").assertIsDisplayed()
         composeRule.onNodeWithText("Loading…").assertIsDisplayed()
         composeRule.onNodeWithTag("picker_error").assertIsDisplayed()
         composeRule.onNodeWithText("Silk Pouf").performClick()

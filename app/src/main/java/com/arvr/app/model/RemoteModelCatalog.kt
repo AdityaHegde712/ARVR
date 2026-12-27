@@ -103,8 +103,4 @@ object RemoteModelCatalog {
             attribution = "Glass Vase with Flowers by Eric Chadwick and Rico Cilliers, CC0",
         ),
     )
-
-    /** Credit line and licence link by model id, for display next to each model. */
-    val credits: Map<String, String> =
-        sources.associate { it.id to "${it.attribution} (${it.licenseUrl})" }
 }

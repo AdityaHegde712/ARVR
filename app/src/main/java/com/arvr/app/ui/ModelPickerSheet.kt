@@ -1,21 +1,38 @@
 package com.arvr.app.ui
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import com.arvr.app.model.FurnitureModel
+import com.arvr.app.model.ModelCredit
 
 class ModelPickerState(models: List<FurnitureModel>) {
     val models: List<FurnitureModel> = models
@@ -39,14 +56,16 @@ class ModelPickerState(models: List<FurnitureModel>) {
 
 /**
  * @param onSelect called with the model id after [state] has recorded the pick.
- * @param credits licence credit lines by model id, shown under the model's name.
+ * @param credits licence credits by model id, shown under the model's name.
+ * @param thumbnails drawable ids by model id; a model without one gets a blank tile.
  */
 @Composable
 fun ModelPickerSheet(
     state: ModelPickerState,
     onDismiss: () -> Unit,
     onSelect: (String) -> Unit = {},
-    credits: Map<String, String> = emptyMap(),
+    credits: Map<String, ModelCredit> = emptyMap(),
+    thumbnails: Map<String, Int> = emptyMap(),
     loadingId: String? = null,
     errorMessage: String? = null,
 ) {
@@ -76,6 +95,7 @@ fun ModelPickerSheet(
                     ModelRow(
                         label = model.pickerLabel(),
                         credit = credits[model.id],
+                        thumbnail = thumbnails[model.id],
                         isLoading = model.id == loadingId,
                         onClick = { if (state.select(model.id)) onSelect(model.id) },
                     )
@@ -94,29 +114,60 @@ fun ModelPickerSheet(
 }
 
 @Composable
-private fun ModelRow(label: String, credit: String?, isLoading: Boolean, onClick: () -> Unit) {
-    Column(
+private fun ModelRow(
+    label: String,
+    credit: ModelCredit?,
+    thumbnail: Int?,
+    isLoading: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = !isLoading, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 12.dp),
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text = label, color = Color.White)
-        if (isLoading) {
-            Text(
-                text = "Loading…",
-                color = Color.White.copy(alpha = 0.7f),
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-        if (credit != null) {
-            Text(
-                text = credit,
-                color = Color.White.copy(alpha = 0.7f),
-                style = MaterialTheme.typography.labelSmall,
-            )
+        ModelThumbnail(thumbnail)
+        Column {
+            Text(text = label, color = Color.White)
+            if (isLoading) {
+                Text(
+                    text = "Loading…",
+                    color = Color.White.copy(alpha = 0.7f),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (credit != null) {
+                Text(
+                    text = credit.withLicenceLink(),
+                    color = Color.White.copy(alpha = 0.7f),
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
         }
     }
+}
+
+private fun ModelCredit.withLicenceLink() = buildAnnotatedString {
+    append("$attribution · ")
+    val style = TextLinkStyles(SpanStyle(textDecoration = TextDecoration.Underline))
+    withLink(LinkAnnotation.Url(licenseUrl, style)) { append("Licence") }
+}
+
+@Composable
+private fun ModelThumbnail(drawable: Int?) {
+    val tile = Modifier
+        .size(56.dp)
+        .clip(RoundedCornerShape(8.dp))
+        .background(Color.White.copy(alpha = 0.15f))
+    if (drawable == null) {
+        Box(tile)
+        return
+    }
+    // The label beside it already names the model for screen readers.
+    Image(painter = painterResource(drawable), contentDescription = null, modifier = tile)
 }
 
 private val snakeCaseModelId = Regex("[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+")
