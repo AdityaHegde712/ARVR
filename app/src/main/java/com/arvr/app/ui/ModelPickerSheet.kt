@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -36,9 +37,27 @@ class ModelPickerState(models: List<FurnitureModel>) {
     }
 }
 
+/**
+ * @param onSelect called with the model id after [state] has recorded the pick.
+ * @param credits licence credit lines by model id, shown under the model's name.
+ */
 @Composable
-fun ModelPickerSheet(state: ModelPickerState, onDismiss: () -> Unit) {
+fun ModelPickerSheet(
+    state: ModelPickerState,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit = {},
+    credits: Map<String, String> = emptyMap(),
+    loadingId: String? = null,
+    errorMessage: String? = null,
+) {
     Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+        if (errorMessage != null) {
+            Text(
+                text = errorMessage,
+                color = Color(0xFFFF8A80),
+                modifier = Modifier.testTag("picker_error").padding(8.dp),
+            )
+        }
         if (state.models.isEmpty()) {
             Text(
                 text = "No furniture models available.",
@@ -54,13 +73,11 @@ fun ModelPickerSheet(state: ModelPickerState, onDismiss: () -> Unit) {
                     .verticalScroll(rememberScrollState()),
             ) {
                 state.models.forEach { model ->
-                    Text(
-                        text = model.pickerLabel(),
-                        color = Color.White,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(role = Role.Button) { state.select(model.id) }
-                            .padding(horizontal = 8.dp, vertical = 12.dp),
+                    ModelRow(
+                        label = model.pickerLabel(),
+                        credit = credits[model.id],
+                        isLoading = model.id == loadingId,
+                        onClick = { if (state.select(model.id)) onSelect(model.id) },
                     )
                 }
             }
@@ -73,6 +90,32 @@ fun ModelPickerSheet(state: ModelPickerState, onDismiss: () -> Unit) {
                 .clickable(role = Role.Button, onClick = onDismiss)
                 .padding(8.dp),
         )
+    }
+}
+
+@Composable
+private fun ModelRow(label: String, credit: String?, isLoading: Boolean, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = !isLoading, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 12.dp),
+    ) {
+        Text(text = label, color = Color.White)
+        if (isLoading) {
+            Text(
+                text = "Loading…",
+                color = Color.White.copy(alpha = 0.7f),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        if (credit != null) {
+            Text(
+                text = credit,
+                color = Color.White.copy(alpha = 0.7f),
+                style = MaterialTheme.typography.labelSmall,
+            )
+        }
     }
 }
 

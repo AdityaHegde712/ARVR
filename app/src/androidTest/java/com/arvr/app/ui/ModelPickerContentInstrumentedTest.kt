@@ -68,6 +68,28 @@ class ModelPickerContentInstrumentedTest {
         }
     }
 
+    @Test
+    fun reportsThePickAndShowsCreditLoadingAndError() {
+        val state = ModelPickerState(listOf(model("pouf", "Silk Pouf"), model("vase", "Vase")))
+        val picked = mutableListOf<String>()
+        composeRule.setContent {
+            ModelPickerSheet(
+                state = state,
+                onDismiss = {},
+                onSelect = { picked += it },
+                credits = mapOf("pouf" to "Credit line"),
+                loadingId = "vase",
+                errorMessage = "Could not load",
+            )
+        }
+
+        composeRule.onNodeWithText("Credit line").assertIsDisplayed()
+        composeRule.onNodeWithText("Loading…").assertIsDisplayed()
+        composeRule.onNodeWithTag("picker_error").assertIsDisplayed()
+        composeRule.onNodeWithText("Silk Pouf").performClick()
+        composeRule.runOnIdle { assertEquals(listOf("pouf"), picked) }
+    }
+
     private fun model(id: String, name: String) =
         FurnitureModel(id, name, "models/$id.glb", "furniture", 1f, 0f)
 }

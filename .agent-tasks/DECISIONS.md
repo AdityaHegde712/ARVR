@@ -17,3 +17,7 @@
 ## 5. Multi-Angle True 3D Room Mesh Backend (Deferred)
 - **Decision**: Defer desktop/cloud multi-angle 3D reconstruction (e.g., VGGT / MASt3R / DUSt3R FastAPI GPU worker returning a metric room `.glb` collision + occlusion mesh) until the standalone Android single-keyframe version works stably on hardware.
 - **Rationale**: Keeps v1 self-contained on Android without server setup, network latency, or GPU deployment dependencies. Revisit once Track A placement/collision and Track B catalog/search are stable.
+
+## 6. Fetch Before Placement for Remote Models
+- **Decision**: `ModelProvider` and `FurnitureModel` signatures are unchanged, but `assetPath` may now be a `file:` URI into the download cache. That file exists only after `ModelProvider.fetch(id)` succeeds, so a model becomes active for placement only after its fetch returns.
+- **Requires (Track A)**: `ARSceneHost.kt` must load models with `rememberModelInstance(modelLoader, fileLocation = item.model.assetPath)`. (Satisfied in `ARSceneHost.kt:590` via PR #3.)

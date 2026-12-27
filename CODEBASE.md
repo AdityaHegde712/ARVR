@@ -26,7 +26,7 @@ graph TD
     DM -->|Hardware Depth| Session
     DM -->|ML Monocular Fallback| TFLite[MLDepthSource / TFLite]
     MP -->|Local Assets| MR[ModelRepository]
-    MP -.->|Future Marketplace| RMP[RemoteMarketplaceProvider]
+    MP -->|Verified downloads| RMP[RemoteMarketplaceModelProvider]
 ```
 
 ---
@@ -55,7 +55,8 @@ graph TD
 ### Package: `com.arvr.app.model`
 - `FurnitureModel.kt`: Immutable data contract for furniture metadata (`id`, `name`, `assetPath`, `category`, `defaultScale`, `defaultYawDegrees`).
 - `ModelRepository.kt`: Local asset scanner and memory cache. Validates `0x46546C67` glTF binary magic headers, ignores underscore-prefixed models, and caches byte payloads.
-- `ModelProvider.kt`: Marketplace-ready abstraction defining `ModelProvider` interface, `LocalAssetModelProvider`, `RemoteMarketplaceModelProvider` (stubbed for future web fetching), and `CompositeModelProvider`.
+- `ModelProvider.kt`: Marketplace-ready abstraction defining `ModelProvider` interface, `LocalAssetModelProvider`, and `CompositeModelProvider`.
+- `RemoteMarketplaceModelProvider.kt`: Serves the fixed `RemoteModelCatalog` through `GlbDiskCache`, which checks size, GLB header and SHA-256.
 
 ### Package: `com.arvr.app.ui`
 - `ModelPickerSheet.kt`: High-contrast bottom sheet rendering selectable models with white text over a 50% opacity black overlay.

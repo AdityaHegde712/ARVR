@@ -10,7 +10,7 @@ An offline-first Android augmented reality (AR) application built with Kotlin, J
 - **Dual Depth Pipeline**:
   - **ARCore Depth API**: Hardware depth map generation for real-world geometry occlusion.
   - **ML Depth Fallback**: On-device monocular depth estimation powered by Depth Anything V2 Small Float TFLite model (~94.3 MB).
-- **Extensible Model Provider**: Clean `ModelProvider` layer supporting bundled local assets today, with architectural stubs prepared for remote marketplace integrations.
+- **Extensible Model Provider**: Clean `ModelProvider` layer supporting bundled assets and a fixed catalog of checksum-verified remote GLBs cached on disk.
 - **Declarative Compose UI**: Reactive Material 3 interface overlays for model browsing, live status diagnostics, crosshair alignment, and depth mode switching.
 
 ---

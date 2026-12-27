@@ -11,10 +11,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -44,16 +45,20 @@ import com.arvr.app.ar.PermissionHandler
 import com.arvr.app.ar.PermissionState
 import com.arvr.app.model.CompositeModelProvider
 import com.arvr.app.model.FurnitureModel
+import com.arvr.app.model.GlbDiskCache
 import com.arvr.app.model.LocalAssetModelProvider
 import com.arvr.app.model.RemoteMarketplaceModelProvider
+import com.arvr.app.model.RemoteModelCatalog
 import com.arvr.app.ui.CrosshairOverlay
 import com.arvr.app.ui.DepthToggle
 import com.arvr.app.ui.ErrorOverlay
 import com.arvr.app.ui.ModelPickerSheet
 import com.arvr.app.ui.ModelPickerState
+import com.arvr.app.ui.ModelSelection
 import com.arvr.app.ui.TopBar
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 
 class MainActivity : ComponentActivity() {
 
@@ -150,13 +155,12 @@ private fun ArExperience() {
         onDispose { coordinator.destroy() }
     }
 
-    // Provider seam: bundled assets today; marketplace provider joins the composite
-    // once the webfetch phase lands (requirement: meshes "as if fetched from a provider").
     val provider = remember {
+        val downloads = File(context.noBackupFilesDir, "remote-models")
         CompositeModelProvider(
             listOf(
                 LocalAssetModelProvider(coordinator.repository),
-                RemoteMarketplaceModelProvider(baseUrl = "https://example.invalid/marketplace"),
+                RemoteMarketplaceModelProvider(GlbDiskCache(downloads)),
             ),
         )
     }
@@ -168,6 +172,16 @@ private fun ArExperience() {
     val pickerState = remember(models) { ModelPickerState(models) }
     var showPicker by remember { mutableStateOf(false) }
     var placementMode by remember { mutableStateOf(false) }
+    val selection = remember(provider) {
+        ModelSelection(provider, scope) { model ->
+            coordinator.activeModel = model
+            placementMode = true
+            showPicker = false
+        }
+    }
+
+    val depthManager = coordinator.depthManager
+    val apiDepthSupported = remember(depthManager) { depthManager?.isDepthSupported() ?: false }
 
     // Depth fallback alert (user requirement: alert + auto ML fallback).
     var depthAlert by remember { mutableStateOf<String?>(null) }
@@ -191,28 +205,26 @@ private fun ArExperience() {
 
         CrosshairOverlay(placementMode = placementMode)
 
-        Column(modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter)) {
+        Column(modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).statusBarsPadding()) {
             Surface(color = Color.Black.copy(alpha = 0.55f)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
                     TopBar(
                         modelCount = coordinator.placedCount,
                         depthMode = coordinator.depthMode,
                         onReset = {
                             coordinator.clearAll()
+                            coordinator.activeModel = null
+                            selection.cancel()
                             pickerState.dismiss()
                             placementMode = false
                         },
                     )
-                    Row(modifier = Modifier.padding(8.dp)) {
-                        DepthToggle(
-                            currentMode = coordinator.depthMode,
-                            mlAvailable = coordinator.mlDepthSource.isAvailable(),
-                            onModeChange = { coordinator.requestDepthMode(it) },
-                        )
-                    }
+                    DepthToggle(
+                        currentMode = coordinator.depthMode,
+                        mlAvailable = coordinator.mlDepthSource.isAvailable(),
+                        apiSupported = apiDepthSupported,
+                        onModeChange = { coordinator.requestDepthMode(it) },
+                    )
                 }
             }
             if (!coordinator.trackingReady) {
@@ -225,30 +237,28 @@ private fun ArExperience() {
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .navigationBarsPadding(),
         ) {
             if (showPicker) {
                 Surface(color = Color.Black.copy(alpha = 0.5f)) {
                     ModelPickerSheet(
                         state = pickerState,
                         onDismiss = {
+                            selection.cancel()
                             pickerState.dismiss()
                             showPicker = false
                         },
+                        onSelect = { id ->
+                            // Taps must not place the previous model while this one loads.
+                            coordinator.activeModel = null
+                            placementMode = false
+                            selection.select(id)
+                        },
+                        credits = RemoteModelCatalog.credits,
+                        loadingId = selection.loadingId,
+                        errorMessage = selection.errorMessage,
                     )
-                }
-                // ModelPickerState mutations aren't Compose-observable; poll selection
-                // on each recomposition triggered by the click.
-                LaunchedEffect(showPicker) {
-                    while (showPicker) {
-                        val selected = pickerState.selectedId
-                        if (selected != null && pickerState.placementMode) {
-                            coordinator.activeModel = models.find { it.id == selected }
-                            placementMode = true
-                            showPicker = false
-                        }
-                        delay(100)
-                    }
                 }
             } else {
                 Button(
