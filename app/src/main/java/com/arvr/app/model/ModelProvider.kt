@@ -1,12 +1,15 @@
 package com.arvr.app.model
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.IOException
+
 /**
  * Source-agnostic catalog of furniture models.
  *
- * The app treats every mesh as if it were fetched from a provider. Today the only
- * live implementation is [LocalAssetModelProvider] (offline-first, APK assets);
- * [RemoteMarketplaceModelProvider] is the prepared seam for fetching meshes from
- * marketplace sites (e.g. Amazon product 3D assets) once the webfetch phase begins.
+ * [LocalAssetModelProvider] serves models bundled in the APK and
+ * [RemoteMarketplaceModelProvider] downloads them. A model's `assetPath` may point at a
+ * file that does not exist until [fetch] succeeds, so fetch a model before placing it.
  */
 interface ModelProvider {
     /** Human-readable provider name, shown in the picker header. */
@@ -27,53 +30,24 @@ class LocalAssetModelProvider(
     private val repository: ModelRepository,
 ) : ModelProvider {
 
+    // ModelRepository's caches are not thread-safe, so its reads run one at a time.
+    private val dispatcher = Dispatchers.IO.limitedParallelism(1)
+
     override val providerName: String = "Bundled catalog"
 
     override suspend fun listAvailable(): List<FurnitureModel> = repository.listModels()
 
-    override suspend fun fetch(id: String): ModelInstance = repository.loadModel(id)
-}
-
-/** Thrown by providers whose backing service is not wired up yet. */
-class ProviderUnavailableException(message: String) : Exception(message)
-
-/**
- * STUB — future marketplace integration (post-core-functionality webfetch phase).
- *
- * Planned flow:
- *  1. `listAvailable()` → GET `{baseUrl}/catalog` → parse product entries that expose
- *     a GLB/GLTF asset URL (Amazon and several furniture retailers publish 3D assets
- *     for their AR "view in your room" features).
- *  2. `fetch(id)`      → download the GLB to app-private storage, validate the
- *     `glTF` magic exactly as [ModelRepository] does, cache on disk, return bytes.
- *  3. Downloaded models appear in the picker alongside bundled ones (the picker
- *     already consumes the [ModelProvider] interface, so no UI changes needed).
- *
- * Deliberately throws until the webfetch phase is authorized — the app is
- * offline-first for the MVP.
- */
-class RemoteMarketplaceModelProvider(
-    @Suppress("unused") private val baseUrl: String,
-) : ModelProvider {
-
-    override val providerName: String = "Marketplace (coming soon)"
-
-    override suspend fun listAvailable(): List<FurnitureModel> {
-        // Intentionally empty rather than throwing: composite listings should not
-        // break when the marketplace backend is absent.
-        return emptyList()
-    }
-
-    override suspend fun fetch(id: String): ModelInstance {
-        throw ProviderUnavailableException(
-            "Marketplace fetching is not enabled yet (offline-first MVP). Model requested: $id",
-        )
+    override suspend fun fetch(id: String): ModelInstance = withContext(dispatcher) {
+        try {
+            repository.loadModel(id)
+        } catch (e: IOException) {
+            throw ModelLoadException("Could not read bundled model $id: ${e.message}", e)
+        }
     }
 }
 
 /**
- * Merges several providers into one catalog. The picker consumes this, so adding
- * the live marketplace later is a one-line change in MainActivity.
+ * Merges several providers into one catalog, which is what the picker shows.
  */
 class CompositeModelProvider(
     private val providers: List<ModelProvider>,
