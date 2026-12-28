@@ -1,8 +1,15 @@
 package com.arvr.app.ar
 
+import android.app.Activity
+import android.content.ContentValues
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.opengl.Matrix
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.view.PixelCopy
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,6 +19,7 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateRotation
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,6 +44,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -124,7 +133,7 @@ class ArCoordinator(private val appContext: Context) {
         private set
     var lastError: String? by mutableStateOf(null)
     var mlStatus: String? by mutableStateOf(null)
-        private set
+        internal set
     var isScanningKeyframe: Boolean by mutableStateOf(false)
         private set
     var lastKeyframe: KeyframeDepth? by mutableStateOf(null)
@@ -164,7 +173,9 @@ class ArCoordinator(private val appContext: Context) {
             var delegate: GpuDelegate? = null
             try {
                 val delegateOptions = compat.bestOptionsForThisDevice.apply {
-                    setPrecisionLossAllowed(true) // Enables FP16 math (verified 0.075% diff vs FP32).
+                    // Diagnostic test: disable FP16 precision loss to rule out mobile GPU
+                    // NaN/zero overflow on DINOv2 ops causing a flat blue preview patch.
+                    setPrecisionLossAllowed(false)
                 }
                 delegate = GpuDelegate(delegateOptions)
                 val gpuOptions = Interpreter.Options().apply {
@@ -173,7 +184,7 @@ class ArCoordinator(private val appContext: Context) {
                 modelBuffer.rewind()
                 val interp = Interpreter(modelBuffer, gpuOptions)
                 gpuDelegate = delegate
-                inferenceBackend = "GPU-FP16"
+                inferenceBackend = "GPU-FP32"
                 return interp
             } catch (_: Throwable) {
                 runCatching { delegate?.close() }
@@ -516,7 +527,10 @@ class ArCoordinator(private val appContext: Context) {
                     keyframeViewProj = capturedViewProj
                     collisionBlocked = false
                     val floorPct = ((floor?.floorCoverage ?: 0f) * 100f).toInt()
-                    mlStatus = "Scan ${elapsedMs}ms [$inferenceBackend] | floor ${floorPct}%"
+                    val badCount = keyframe.disparity.count { !it.isFinite() }
+                    val badPct = (badCount * 100f / keyframe.disparity.size.coerceAtLeast(1)).toInt()
+                    mlStatus = "Scan ${elapsedMs}ms [$inferenceBackend] | floor ${floorPct}% | " +
+                        "rng=[${"%.2f".format(keyframe.p02)},${"%.2f".format(keyframe.p98)}] nan=${badPct}%"
                 } else {
                     mlStatus = "Keyframe depth inference failed"
                 }
@@ -558,6 +572,7 @@ fun ARSceneHost(coordinator: ArCoordinator, modifier: Modifier = Modifier) {
     val modelLoader = rememberModelLoader(engine)
     val materialLoader = rememberMaterialLoader(engine)
     val cameraStream = rememberARCameraStream(materialLoader)
+    val context = LocalContext.current
 
     Box(
         modifier = modifier
@@ -688,22 +703,98 @@ fun ARSceneHost(coordinator: ArCoordinator, modifier: Modifier = Modifier) {
             }
         }
 
-        // Single-shot keyframe capture trigger (model stays resident in memory).
-        Button(
-            onClick = { coordinator.captureKeyframe() },
-            enabled = !coordinator.isScanningKeyframe,
+        // Right-hand quick controls: Screenshot (PixelCopy including AR SurfaceView) + Scan room.
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 12.dp, bottom = 84.dp)
-                .testTag("scan_room_button"),
+                .padding(end = 12.dp, bottom = 84.dp),
         ) {
-            Text(
-                when {
-                    coordinator.isScanningKeyframe -> "Scanning…"
-                    coordinator.lastKeyframe != null -> "Re-scan"
-                    else -> "Scan room"
-                },
-            )
+            Button(
+                onClick = { captureFullScreenshot(context, coordinator) },
+                modifier = Modifier.testTag("screenshot_button"),
+            ) {
+                Text("Shot")
+            }
+            Button(
+                onClick = { coordinator.captureKeyframe() },
+                enabled = !coordinator.isScanningKeyframe,
+                modifier = Modifier.testTag("scan_room_button"),
+            ) {
+                Text(
+                    when {
+                        coordinator.isScanningKeyframe -> "Scanning…"
+                        coordinator.lastKeyframe != null -> "Re-scan"
+                        else -> "Scan room"
+                    },
+                )
+            }
         }
+    }
+}
+
+private fun Context.findActivity(): Activity? {
+    var ctx: Context? = this
+    while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return null
+}
+
+/** Captures the full window (AR camera feed + 3D Filament objects + Compose HUD) to Pictures/ARVR. */
+private fun captureFullScreenshot(context: Context, coordinator: ArCoordinator) {
+    val window = context.findActivity()?.window ?: run {
+        coordinator.mlStatus = "Screenshot failed: no active window"
+        return
+    }
+    val decor = window.decorView
+    val w = decor.width
+    val h = decor.height
+    if (w <= 0 || h <= 0) {
+        coordinator.mlStatus = "Screenshot failed: empty viewport"
+        return
+    }
+
+    val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    PixelCopy.request(
+        window,
+        bitmap,
+        { result ->
+            if (result != PixelCopy.SUCCESS) {
+                bitmap.recycle()
+                coordinator.mlStatus = "Screenshot failed (code $result)"
+                return@request
+            }
+            val saved = saveBitmapToPictures(context, bitmap)
+            bitmap.recycle()
+            coordinator.mlStatus = if (saved != null) "Saved: $saved" else "Screenshot save failed"
+        },
+        Handler(Looper.getMainLooper()),
+    )
+}
+
+private fun saveBitmapToPictures(context: Context, bitmap: Bitmap): String? {
+    val filename = "arvr_${System.currentTimeMillis()}.png"
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/ARVR")
+        put(MediaStore.Images.Media.IS_PENDING, 1)
+    }
+    val resolver = context.contentResolver
+    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+    return try {
+        resolver.openOutputStream(uri)?.use { stream ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+        }
+        values.clear()
+        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+        "Pictures/ARVR/$filename"
+    } catch (_: Exception) {
+        runCatching { resolver.delete(uri, null, null) }
+        null
     }
 }

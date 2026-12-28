@@ -13,28 +13,50 @@ data class FloorDetectionResult(
     val floorCoverage: Float,
     val floorCenterU: Float,
     val floorCenterV: Float,
+    val step: Int = 4,
+    val startRow: Int = 0,
+    val sampledMask: BooleanArray = BooleanArray(0),
 ) {
     /**
      * Checks whether the normalized keyframe UV footprint around ([u], [v]) sits on
-     * detected clear floor pixels (majority-filtered across a 3x3 neighborhood so
-     * sparse 1-pixel holes on real floor do not cause false obstacle blocks).
+     * detected clear floor pixels (majority-filtered across a 3x3 neighborhood).
+     *
+     * Fixes the grid-phase mismatch: snaps lookups to the exact lattice written by
+     * [KeyframeDepth.detectFloorSurface] (`startRow + n * step`, `step + m * step`).
+     * Unsampled cells (upper rows / borders outside the analysis region) are treated
+     * as UNKNOWN and do not trigger false obstacle blocks.
      */
-    fun isFootprintClear(u: Float, v: Float, radiusUv: Float = 0.035f, step: Int = 4): Boolean {
+    fun isFootprintClear(u: Float, v: Float, radiusUv: Float = 0.035f, step: Int = this.step): Boolean {
         if (u !in 0f..1f || v !in 0f..1f) return true
+        val effectiveStep = step.coerceAtLeast(1)
         val offsets = listOf(-1f, 0f, 1f)
         var floorHits = 0
-        var total = 0
+        var sampledCount = 0
+        val hasSampledMask = sampledMask.size == floorMask.size
+
         for (oy in offsets) {
             for (ox in offsets) {
                 val su = (u + ox * radiusUv).coerceIn(0f, 1f)
                 val sv = (v + oy * radiusUv).coerceIn(0f, 1f)
-                val gx = (((su * (width - 1)).toInt() / step) * step).coerceIn(0, width - 1)
-                val gy = (((sv * (height - 1)).toInt() / step) * step).coerceIn(0, height - 1)
-                total++
-                if (floorMask[gy * width + gx]) floorHits++
+
+                val rawX = (su * (width - 1)).toInt()
+                val rawY = (sv * (height - 1)).toInt()
+                // Snap onto the exact lattice origin (effectiveStep, startRow) written during detection.
+                val colIdx = ((rawX - effectiveStep).coerceAtLeast(0) / effectiveStep)
+                val rowIdx = ((rawY - startRow).coerceAtLeast(0) / effectiveStep)
+                val gx = (effectiveStep + colIdx * effectiveStep).coerceIn(0, width - 1)
+                val gy = (startRow + rowIdx * effectiveStep).coerceIn(0, height - 1)
+                val idx = gy * width + gx
+
+                if (hasSampledMask && !sampledMask[idx]) continue
+                if (!hasSampledMask && gy < startRow) continue
+                sampledCount++
+                if (floorMask[idx]) floorHits++
             }
         }
-        return total > 0 && (floorHits.toFloat() / total) >= 0.45f
+        // Fail open when every sample falls outside the analyzed floor region (UNKNOWN != obstacle).
+        if (sampledCount == 0) return true
+        return (floorHits.toFloat() / sampledCount) >= 0.45f
     }
 }
 
@@ -75,8 +97,12 @@ data class KeyframeDepth(
         val w = width
         val h = height
         val mask = BooleanArray(w * h)
+        val sampledMask = BooleanArray(w * h)
         val span = (p98 - p02).coerceAtLeast(1e-4f)
-        val startRow = (h * startRowFraction).toInt().coerceIn(step, (h - step - 1).coerceAtLeast(step))
+        val rawStart = (h * startRowFraction).toInt().coerceIn(step, (h - step - 1).coerceAtLeast(step))
+        // Align startRow to a multiple of step so lattice phase matches all grid lookups.
+        val startRow = ((rawStart / step) * step).coerceIn(step, (h - step - 1).coerceAtLeast(step))
+        val denom = 2f * step * span
 
         var floorCount = 0
         var totalSampled = 0
@@ -88,15 +114,17 @@ data class KeyframeDepth(
             var x = step
             while (x < w - step) {
                 totalSampled++
-                val dx = kotlin.math.abs(disparity[y * w + (x + step)] - disparity[y * w + (x - step)]) / (2f * span)
-                val dy = (disparity[(y + step) * w + x] - disparity[(y - step) * w + x]) / (2f * span)
+                val idx = y * w + x
+                sampledMask[idx] = true
+                // Per-pixel normalized derivatives (divide by 2 * step * span, independent of step).
+                val dx = kotlin.math.abs(disparity[y * w + (x + step)] - disparity[y * w + (x - step)]) / denom
+                val dy = (disparity[(y + step) * w + x] - disparity[(y - step) * w + x]) / denom
 
                 // Floor normal points roughly upward: positive vertical disparity slope,
-                // low lateral slope, and no sharp depth-step edge. Tolerances are relaxed
-                // slightly to reduce false holes on low-texture floors.
-                val isRecedingFloor = dy in 0.0015f..0.12f && dx < 0.045f
+                // low lateral slope, and no sharp depth-step edge.
+                val isRecedingFloor = dy in 0.0004f..0.03f && dx < 0.012f
                 if (isRecedingFloor) {
-                    mask[y * w + x] = true
+                    mask[idx] = true
                     floorCount++
                     sumX += x
                     sumY += y
@@ -117,6 +145,9 @@ data class KeyframeDepth(
             floorCoverage = coverage,
             floorCenterU = centerU,
             floorCenterV = centerV,
+            step = step,
+            startRow = startRow,
+            sampledMask = sampledMask,
         )
     }
 
