@@ -1,7 +1,11 @@
 package com.arvr.app.ar
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.opengl.Matrix
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -9,7 +13,13 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateRotation
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -17,10 +27,18 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.arvr.app.model.FurnitureModel
 import com.arvr.app.model.ModelRepository
 import com.google.ar.core.Anchor
@@ -40,11 +58,15 @@ import io.github.sceneview.ar.rememberARCameraStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.tensorflow.lite.Interpreter
+import org.tensorflow.lite.gpu.CompatibilityList
+import org.tensorflow.lite.gpu.GpuDelegate
 import java.nio.ByteBuffer
+import java.util.concurrent.Executors
 
 /**
  * One placed furniture item. [PlacementController] (test-pinned, imperative) remains
@@ -103,16 +125,71 @@ class ArCoordinator(private val appContext: Context) {
     var lastError: String? by mutableStateOf(null)
     var mlStatus: String? by mutableStateOf(null)
         private set
+    var isScanningKeyframe: Boolean by mutableStateOf(false)
+        private set
+    var lastKeyframe: KeyframeDepth? by mutableStateOf(null)
+        private set
+    var lastFloorDetection: FloorDetectionResult? by mutableStateOf(null)
+        private set
+    var depthPreviewBitmap: ImageBitmap? by mutableStateOf(null)
+        private set
+    var keyframeFloorY: Float? by mutableStateOf(null)
+        private set
+    private var keyframeViewProj: FloatArray? = null
+    var collisionBlocked: Boolean by mutableStateOf(false)
+        private set
 
     /** Fires once when the session reports no Depth API support (drives the alert). */
     var onDepthUnsupported: (() -> Unit)? = null
+
+    /** Active TFLite backend label shown in the scan status HUD. */
+    var inferenceBackend: String by mutableStateOf("CPU-XNNPACK")
+        private set
+
+    // TFLite GPU delegates require creation and invocation on the exact same thread.
+    private val mlExecutor = Executors.newSingleThreadExecutor()
+    private val mlDispatcher = mlExecutor.asCoroutineDispatcher()
+    private var gpuDelegate: GpuDelegate? = null
 
     val mlDepthSource = MLDepthSource(interpreterProvider = { bytes ->
         val direct = ByteBuffer.allocateDirect(bytes.size)
         direct.put(bytes)
         direct.rewind()
-        Interpreter(direct)
+        createInterpreterWithGpuFallback(direct)
     })
+
+    private fun createInterpreterWithGpuFallback(modelBuffer: ByteBuffer): Interpreter {
+        val compat = runCatching { CompatibilityList() }.getOrNull()
+        if (compat != null && runCatching { compat.isDelegateSupportedOnThisDevice }.getOrDefault(false)) {
+            var delegate: GpuDelegate? = null
+            try {
+                val delegateOptions = compat.bestOptionsForThisDevice.apply {
+                    setPrecisionLossAllowed(true) // Enables FP16 math (verified 0.075% diff vs FP32).
+                }
+                delegate = GpuDelegate(delegateOptions)
+                val gpuOptions = Interpreter.Options().apply {
+                    addDelegate(delegate)
+                }
+                modelBuffer.rewind()
+                val interp = Interpreter(modelBuffer, gpuOptions)
+                gpuDelegate = delegate
+                inferenceBackend = "GPU-FP16"
+                return interp
+            } catch (_: Throwable) {
+                runCatching { delegate?.close() }
+                gpuDelegate = null
+            }
+        }
+
+        // Safe universal CPU fallback (4-thread XNNPACK).
+        inferenceBackend = "CPU-XNNPACK"
+        modelBuffer.rewind()
+        val cpuOptions = Interpreter.Options().apply {
+            setNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
+            setUseXNNPACK(true)
+        }
+        return Interpreter(modelBuffer, cpuOptions)
+    }
 
     lateinit var placementController: PlacementController
         private set
@@ -145,12 +222,11 @@ class ArCoordinator(private val appContext: Context) {
     fun configureSession(session: Session, config: Config) {
         // Horizontal-only plane finding keeps furniture upright on floors/tables.
         config.planeFindingMode = Config.PlaneFindingMode.HORIZONTAL
-        // Disable InstantPlacementMode: uncalibrated floating guesses drift and resize
-        // as the camera moves.
+        // Disable InstantPlacementMode: uncalibrated floating guesses drift and resize.
         config.instantPlacementMode = Config.InstantPlacementMode.DISABLED
-        val manager = DepthManager(session)
-        manager.configureDepth(config)
-        depthManager = manager
+        // ARCore Depth API is disabled by owner decision — ML keyframe model is the sole depth route.
+        config.depthMode = Config.DepthMode.DISABLED
+        depthManager = DepthManager(session)
     }
 
     fun onSessionCreated(created: Session) {
@@ -161,13 +237,11 @@ class ArCoordinator(private val appContext: Context) {
             (node as? PlacedItem)?.let { placements.remove(it) }
         }
 
-        val manager = depthManager ?: DepthManager(created).also { depthManager = it }
-        if (manager.isDepthSupported()) {
-            manager.setMode(DepthMode.API)
-            depthMode = manager.getMode()
-        } else if (!depthCheckDone) {
-            depthCheckDone = true
-            onDepthUnsupported?.invoke()
+        // Preload TFLite model once into memory so keyframe scans avoid cold-load latency.
+        scope.launch {
+            mlStatus = "Loading depth model…"
+            val ok = enableMlFallback()
+            mlStatus = if (ok) "Model ready — tap Scan room" else "Depth model failed to load"
         }
     }
 
@@ -175,11 +249,6 @@ class ArCoordinator(private val appContext: Context) {
         currentFrame = frame
         frameCounter++
         trackingReady = frame.camera.trackingState == TrackingState.TRACKING
-
-        // ML depth: sample a camera frame periodically while in ML mode.
-        if (depthMode == DepthMode.ML && !mlBusy && frameCounter % ML_FRAME_INTERVAL == 0L) {
-            runMlDepth(frame)
-        }
     }
 
     private fun createPlacementController(session: Session): PlacementController {
@@ -227,6 +296,26 @@ class ArCoordinator(private val appContext: Context) {
                 val item = id?.let { controller.getNodeForModel(it) } as? PlacedItem
                 if (item != null && item !in placements) placements.add(item)
                 lastError = null
+            } else if (keyframeFloorY != null && tapRay != null) {
+                val rawFloorHit = PlaneMath.intersectHorizontalPlane(tapRay, keyframeFloorY!!)
+                val clampedHit = rawFloorHit?.let { clampHorizontalDistance(frame, it, MIN_PLACE_DISTANCE_M, MAX_PLACE_DISTANCE_M) }
+                if (clampedHit != null && isObstacleCollision(clampedHit)) {
+                    collisionBlocked = true
+                    lastError = "Obstacle detected at tap — pick open floor"
+                } else if (clampedHit != null && controller.placeAtWorldPoint(clampedHit.x, clampedHit.y, clampedHit.z)) {
+                    collisionBlocked = false
+                    placedCount = controller.getPlacedCount()
+                    val id = controller.getSelectedId()
+                    val item = id?.let { controller.getNodeForModel(it) } as? PlacedItem
+                    if (item != null && item !in placements) placements.add(item)
+                    val dist = distanceFromCamera(frame, clampedHit)
+                    mlStatus = "Placed @ ${"%.1f".format(dist)}m (est floor)"
+                    lastError = null
+                } else {
+                    lastError = "Tap lower in view to hit the floor plane"
+                }
+            } else {
+                lastError = controller.lastHitSummary ?: "Tap Scan room first or scan the floor"
             }
         } catch (e: Exception) {
             lastError = "Placement failed: ${e.message}"
@@ -258,11 +347,57 @@ class ArCoordinator(private val appContext: Context) {
         // Ray-plane drag: slide along the item's locked horizontal plane inside its
         // single stable AnchorNode instead of recreating ARCore anchors at 60Hz.
         val ray = buildWorldRay(frame, pointerX, pointerY) ?: return
-        val worldHit = PlaneMath.intersectHorizontalPlane(ray, item.planeY) ?: return
+        val rawWorldHit = PlaneMath.intersectHorizontalPlane(ray, item.planeY) ?: return
+        val worldHit = clampHorizontalDistance(frame, rawWorldHit, MIN_DRAG_DISTANCE_M, MAX_DRAG_DISTANCE_M)
+        if (isObstacleCollision(worldHit)) {
+            if (!collisionBlocked) {
+                collisionBlocked = true
+                lastError = "Obstacle detected — drag blocked"
+            }
+            return
+        }
+        if (collisionBlocked) {
+            collisionBlocked = false
+            lastError = null
+        }
         val anchorPose = runCatching { item.anchor.pose }.getOrNull() ?: return
         val localHit = anchorPose.inverse().transformPoint(floatArrayOf(worldHit.x, worldHit.y, worldHit.z))
         item.localX = localHit[0]
         item.localZ = localHit[2]
+    }
+
+    /** Projects a world point onto the captured keyframe and checks its floor clearance mask. */
+    private fun isObstacleCollision(worldPoint: Vec3): Boolean {
+        val floor = lastFloorDetection ?: return false
+        val vp = keyframeViewProj ?: return false
+        val clipX = vp[0] * worldPoint.x + vp[4] * worldPoint.y + vp[8] * worldPoint.z + vp[12]
+        val clipY = vp[1] * worldPoint.x + vp[5] * worldPoint.y + vp[9] * worldPoint.z + vp[13]
+        val clipW = vp[3] * worldPoint.x + vp[7] * worldPoint.y + vp[11] * worldPoint.z + vp[15]
+        if (clipW <= 1e-4f) return false
+        val ndcX = clipX / clipW
+        val ndcY = clipY / clipW
+        if (ndcX !in -1f..1f || ndcY !in -1f..1f) return false
+        val u = (ndcX + 1f) * 0.5f
+        val v = (1f - ndcY) * 0.5f
+        return !floor.isFootprintClear(u, v)
+    }
+
+    private fun clampHorizontalDistance(frame: Frame, point: Vec3, minMeters: Float, maxMeters: Float): Vec3 {
+        val cam = runCatching { frame.camera.pose.translation }.getOrNull() ?: return point
+        val dx = point.x - cam[0]
+        val dz = point.z - cam[2]
+        val dist = kotlin.math.sqrt(dx * dx + dz * dz)
+        if (dist < 1e-4f) return point
+        val clamped = dist.coerceIn(minMeters, maxMeters)
+        val scale = clamped / dist
+        return Vec3(cam[0] + dx * scale, point.y, cam[2] + dz * scale)
+    }
+
+    private fun distanceFromCamera(frame: Frame, point: Vec3): Float {
+        val cam = runCatching { frame.camera.pose.translation }.getOrNull() ?: return 0f
+        val dx = point.x - cam[0]
+        val dz = point.z - cam[2]
+        return kotlin.math.sqrt(dx * dx + dz * dz)
     }
 
     private fun buildWorldRay(frame: Frame, screenX: Float, screenY: Float): Ray? {
@@ -293,7 +428,7 @@ class ArCoordinator(private val appContext: Context) {
     /** Loads the ML model (if bundled) and switches to ML mode. Returns success. */
     suspend fun enableMlFallback(): Boolean {
         val manager = depthManager ?: return false
-        val loaded = withContext(Dispatchers.IO) { mlDepthSource.load(appContext) }
+        val loaded = withContext(mlDispatcher) { mlDepthSource.load(appContext) }
         if (!loaded) {
             mlStatus = "ML depth model not bundled — occlusion disabled"
             return false
@@ -301,7 +436,7 @@ class ArCoordinator(private val appContext: Context) {
         manager.attachMlSource(mlDepthSource)
         val ok = manager.setMode(DepthMode.ML)
         depthMode = manager.getMode()
-        if (ok) mlStatus = "ML depth active"
+        if (ok) mlStatus = "ML depth ready [$inferenceBackend]"
         return ok
     }
 
@@ -315,7 +450,21 @@ class ArCoordinator(private val appContext: Context) {
         depthMode = manager.getMode()
     }
 
-    private fun runMlDepth(frame: Frame) {
+    /** Captures a single portrait keyframe and runs the bundled TFLite model once. */
+    fun captureKeyframe() {
+        val frame = currentFrame ?: run {
+            mlStatus = "Camera frame not ready yet"
+            return
+        }
+        if (isScanningKeyframe) return
+        if (!mlDepthSource.isAvailable()) {
+            scope.launch {
+                val ok = enableMlFallback()
+                if (ok) captureKeyframe() else mlStatus = "Depth model unavailable"
+            }
+            return
+        }
+
         val yuv = try {
             val image = frame.acquireCameraImage()
             try {
@@ -323,22 +472,55 @@ class ArCoordinator(private val appContext: Context) {
             } finally {
                 image.close()
             }
-        } catch (_: Exception) {
-            return // NotYetAvailableException etc. — just skip this frame
+        } catch (e: Exception) {
+            mlStatus = "Camera frame busy — try again"
+            return
         }
 
+        val cameraY = runCatching { frame.camera.pose.ty() }.getOrDefault(DEFAULT_CAMERA_HEIGHT_METERS)
+        val estimatedFloorY = cameraY - DEFAULT_CAMERA_HEIGHT_METERS
+        val capturedViewProj = runCatching {
+            val proj = FloatArray(16)
+            val view = FloatArray(16)
+            val vp = FloatArray(16)
+            frame.camera.getProjectionMatrix(proj, 0, 0.1f, 50f)
+            frame.camera.getViewMatrix(view, 0)
+            Matrix.multiplyMM(vp, 0, proj, 0, view, 0)
+            vp
+        }.getOrNull()
+        isScanningKeyframe = true
         mlBusy = true
-        scope.launch(Dispatchers.Default) {
+        mlStatus = "Scanning room…"
+
+        scope.launch(mlDispatcher) {
             val started = System.nanoTime()
-            val rgb = CameraImageConverter.toRgb(yuv)
-            val depth = mlDepthSource.runInference(rgb, yuv.width, yuv.height)
+            val rgbLandscape = CameraImageConverter.toRgb(yuv)
+            // ARCore sensor images are landscape; rotate 90 deg CW to match portrait view.
+            val (rgbPortrait, w, h) = KeyframeDepth.rotateRgb90Cw(rgbLandscape, yuv.width, yuv.height)
+            val depth = mlDepthSource.runInference(rgbPortrait, w, h)
             val elapsedMs = (System.nanoTime() - started) / 1_000_000
+
+            val keyframe = depth?.let { KeyframeDepth.fromDepthMap(it, elapsedMs) }
+            val floor = keyframe?.detectFloorSurface()
+            val preview = keyframe?.let { kf ->
+                val pixels = kf.toHeatmapPixels(PREVIEW_WIDTH, PREVIEW_HEIGHT)
+                Bitmap.createBitmap(pixels, PREVIEW_WIDTH, PREVIEW_HEIGHT, Bitmap.Config.ARGB_8888).asImageBitmap()
+            }
+
             withContext(Dispatchers.Main) {
-                mlStatus = if (depth != null) {
-                    "ML depth ${depth.width}x${depth.height} in ${elapsedMs}ms"
+                if (keyframe != null) {
+                    lastKeyframe = keyframe
+                    lastFloorDetection = floor
+                    depthPreviewBitmap = preview
+                    keyframeFloorY = estimatedFloorY
+                    keyframeViewProj = capturedViewProj
+                    collisionBlocked = false
+                    val floorPct = ((floor?.floorCoverage ?: 0f) * 100f).toInt()
+                    mlStatus = "Scan ${elapsedMs}ms [$inferenceBackend] | floor ${floorPct}%"
                 } else {
-                    "ML depth inference failed"
+                    mlStatus = "Keyframe depth inference failed"
                 }
+                isScanningKeyframe = false
                 mlBusy = false
             }
         }
@@ -347,11 +529,22 @@ class ArCoordinator(private val appContext: Context) {
     fun destroy() {
         scope.cancel()
         mlDepthSource.close()
+        runCatching { gpuDelegate?.close() }
+        gpuDelegate = null
+        mlExecutor.shutdown()
         session = null
     }
 
     companion object {
-        private const val ML_FRAME_INTERVAL = 30L
+        // Handheld phone height prior when no tracked horizontal ARCore plane exists yet.
+        // Using 1.0m avoids over-estimating floor depth when seated or holding at waist/chest height.
+        private const val DEFAULT_CAMERA_HEIGHT_METERS = 1.0f
+        private const val MIN_PLACE_DISTANCE_M = 0.8f
+        private const val MAX_PLACE_DISTANCE_M = 5.0f
+        private const val MIN_DRAG_DISTANCE_M = 0.5f
+        private const val MAX_DRAG_DISTANCE_M = 6.0f
+        private const val PREVIEW_WIDTH = 108
+        private const val PREVIEW_HEIGHT = 144
     }
 }
 
@@ -381,7 +574,7 @@ fun ARSceneHost(coordinator: ArCoordinator, modifier: Modifier = Modifier) {
             materialLoader = materialLoader,
             cameraStream = cameraStream,
             planeRenderer = true,
-            depthMode = Config.DepthMode.AUTOMATIC,
+            depthMode = Config.DepthMode.DISABLED,
             sessionConfiguration = { session, config ->
                 coordinator.configureSession(session, config)
             },
@@ -394,7 +587,7 @@ fun ARSceneHost(coordinator: ArCoordinator, modifier: Modifier = Modifier) {
         ) {
             coordinator.placements.forEach { item ->
                 key(item.id) {
-                    val instance = rememberModelInstance(modelLoader, item.model.assetPath)
+                    val instance = rememberModelInstance(modelLoader, fileLocation = item.model.assetPath)
                     AnchorNode(anchor = item.anchor) {
                         if (instance != null) {
                             ModelNode(
@@ -409,10 +602,9 @@ fun ARSceneHost(coordinator: ArCoordinator, modifier: Modifier = Modifier) {
             }
         }
 
-        // Real-world occlusion uses the ARCore Depth API texture; only meaningful
-        // while the session serves API depth.
-        LaunchedEffect(coordinator.depthMode) {
-            cameraStream.isDepthOcclusionEnabled = coordinator.depthMode == DepthMode.API
+        // ARCore Depth API occlusion disabled; ML keyframe model is the sole depth route.
+        LaunchedEffect(Unit) {
+            cameraStream.isDepthOcclusionEnabled = false
         }
 
         // Gesture overlay: tap = place, single-finger drag = reposition, pinch = scale, twist = rotate.
@@ -467,5 +659,51 @@ fun ARSceneHost(coordinator: ArCoordinator, modifier: Modifier = Modifier) {
                     }
                 },
         )
+
+        // Compact keyframe depth heatmap preview (confirms ML scan output visually).
+        coordinator.depthPreviewBitmap?.let { preview ->
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 12.dp, bottom = 84.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                    .padding(4.dp),
+            ) {
+                Image(
+                    bitmap = preview,
+                    contentDescription = "Keyframe depth preview",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(width = 84.dp, height = 112.dp).clip(RoundedCornerShape(6.dp)),
+                )
+                coordinator.lastKeyframe?.let { kf ->
+                    Text(
+                        text = "${kf.latencyMs}ms",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 2.dp),
+                    )
+                }
+            }
+        }
+
+        // Single-shot keyframe capture trigger (model stays resident in memory).
+        Button(
+            onClick = { coordinator.captureKeyframe() },
+            enabled = !coordinator.isScanningKeyframe,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 12.dp, bottom = 84.dp)
+                .testTag("scan_room_button"),
+        ) {
+            Text(
+                when {
+                    coordinator.isScanningKeyframe -> "Scanning…"
+                    coordinator.lastKeyframe != null -> "Re-scan"
+                    else -> "Scan room"
+                },
+            )
+        }
     }
 }

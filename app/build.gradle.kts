@@ -54,6 +54,8 @@ dependencies {
     implementation("com.google.ar:core:1.54.0")
     implementation("io.github.sceneview:arsceneview:4.30.0")
     implementation("org.tensorflow:tensorflow-lite:2.16.1")
+    implementation("org.tensorflow:tensorflow-lite-gpu:2.16.1")
+    implementation("org.tensorflow:tensorflow-lite-gpu-api:2.16.1")
 
     // ── JVM unit tests (JUnit 5 + Mockk) ─────────────────────────────────
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
