@@ -83,4 +83,43 @@ class PlaneMathTest {
         assertEquals(0f, ray.direction.y, 1e-4f)
         assertEquals(1f, ray.direction.z, 1e-4f)
     }
+
+    @Test
+    fun `hasHorizontalOverlap detects colliding items and ignores self or distant items`() {
+        val others = listOf(
+            SelectableBounds(id = "a", worldCenter = Vec3(0f, 0f, -2f), radiusMeters = 0.4f),
+            SelectableBounds(id = "b", worldCenter = Vec3(3f, 0f, -2f), radiusMeters = 0.4f),
+        )
+
+        // Overlapping item 'a'
+        assertTrue(PlaneMath.hasHorizontalOverlap("a_new", Vec3(0.5f, 0f, -2f), 0.4f, others))
+        // Ignoring self
+        assertFalse(PlaneMath.hasHorizontalOverlap("a", Vec3(0f, 0f, -2f), 0.4f, others))
+        // Clear space between 'a' and 'b'
+        assertFalse(PlaneMath.hasHorizontalOverlap("a_new", Vec3(1.5f, 0f, -2f), 0.4f, others))
+    }
+
+    @Test
+    fun `overlappingIds returns every colliding item and excludes clear ones`() {
+        val items = listOf(
+            SelectableBounds(id = "a", worldCenter = Vec3(0f, 0f, -2f), radiusMeters = 0.4f),
+            SelectableBounds(id = "b", worldCenter = Vec3(0.5f, 0f, -2f), radiusMeters = 0.4f),
+            SelectableBounds(id = "c", worldCenter = Vec3(3f, 0f, -2f), radiusMeters = 0.4f),
+        )
+
+        assertEquals(setOf("a", "b"), PlaneMath.overlappingIds(items))
+        assertEquals(emptySet<String>(), PlaneMath.overlappingIds(listOf(items[0], items[2])))
+    }
+
+    @Test
+    fun `selectNearestScreenPoint picks closest projected object within threshold`() {
+        val candidates = listOf(
+            Triple("chair_1", 200f, 500f),
+            Triple("chair_2", 600f, 500f),
+        )
+
+        assertEquals("chair_1", PlaneMath.selectNearestScreenPoint(260f, 520f, candidates, maxDistancePx = 180f))
+        assertEquals("chair_2", PlaneMath.selectNearestScreenPoint(570f, 490f, candidates, maxDistancePx = 180f))
+        assertNull(PlaneMath.selectNearestScreenPoint(400f, 900f, candidates, maxDistancePx = 180f))
+    }
 }

@@ -115,6 +115,56 @@ object PlaneMath {
     }
 
     /**
+     * Checks whether a candidate horizontal footprint at [candidate] overlaps any
+     * other placed item's XZ bounding circle (used for soft overlap warnings without
+     * hard-blocking user dragging).
+     */
+    fun hasHorizontalOverlap(
+        candidateId: String,
+        candidateCenter: Vec3,
+        candidateRadiusMeters: Float,
+        others: List<SelectableBounds>,
+    ): Boolean {
+        for (other in others) {
+            if (other.id == candidateId) continue
+            val minDist = candidateRadiusMeters + other.radiusMeters
+            if (candidateCenter.horizontalDistanceTo(other.worldCenter) < minDist) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /** Returns the IDs of all items whose XZ footprint overlaps at least one other item. */
+    fun overlappingIds(items: List<SelectableBounds>): Set<String> =
+        items.filter { hasHorizontalOverlap(it.id, it.worldCenter, it.radiusMeters, items) }
+            .mapTo(mutableSetOf()) { it.id }
+
+    /**
+     * Selects the nearest projected item center within [maxDistancePx] screen pixels.
+     * Used as a fallback when a touch starts near an object without hitting its exact ray sphere.
+     */
+    fun selectNearestScreenPoint(
+        touchX: Float,
+        touchY: Float,
+        candidates: List<Triple<String, Float, Float>>,
+        maxDistancePx: Float = 180f,
+    ): String? {
+        var bestId: String? = null
+        var bestDist = maxDistancePx
+        for ((id, sx, sy) in candidates) {
+            val dx = sx - touchX
+            val dy = sy - touchY
+            val dist = sqrt(dx * dx + dy * dy)
+            if (dist <= bestDist) {
+                bestDist = dist
+                bestId = id
+            }
+        }
+        return bestId
+    }
+
+    /**
      * Computes a screen-space touch ray in world space from ARCore camera matrices.
      *
      * @param screenX touch X in view pixels

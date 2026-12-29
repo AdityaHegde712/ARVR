@@ -1,8 +1,15 @@
 package com.arvr.app.ar
 
+import android.app.Activity
+import android.content.ContentValues
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.opengl.Matrix
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.view.PixelCopy
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,6 +19,7 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateRotation
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,6 +44,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -124,7 +133,7 @@ class ArCoordinator(private val appContext: Context) {
         private set
     var lastError: String? by mutableStateOf(null)
     var mlStatus: String? by mutableStateOf(null)
-        private set
+        internal set
     var isScanningKeyframe: Boolean by mutableStateOf(false)
         private set
     var lastKeyframe: KeyframeDepth? by mutableStateOf(null)
@@ -137,6 +146,11 @@ class ArCoordinator(private val appContext: Context) {
         private set
     private var keyframeViewProj: FloatArray? = null
     var collisionBlocked: Boolean by mutableStateOf(false)
+        private set
+    var overlapWarning: Boolean by mutableStateOf(false)
+        private set
+    /** IDs of every placed item whose footprint overlaps another placed item. */
+    var overlappingItemIds: Set<String> by mutableStateOf(emptySet())
         private set
 
     /** Fires once when the session reports no Depth API support (drives the alert). */
@@ -164,7 +178,9 @@ class ArCoordinator(private val appContext: Context) {
             var delegate: GpuDelegate? = null
             try {
                 val delegateOptions = compat.bestOptionsForThisDevice.apply {
-                    setPrecisionLossAllowed(true) // Enables FP16 math (verified 0.075% diff vs FP32).
+                    // Diagnostic test: disable FP16 precision loss to rule out mobile GPU
+                    // NaN/zero overflow on DINOv2 ops causing a flat blue preview patch.
+                    setPrecisionLossAllowed(false)
                 }
                 delegate = GpuDelegate(delegateOptions)
                 val gpuOptions = Interpreter.Options().apply {
@@ -173,7 +189,7 @@ class ArCoordinator(private val appContext: Context) {
                 modelBuffer.rewind()
                 val interp = Interpreter(modelBuffer, gpuOptions)
                 gpuDelegate = delegate
-                inferenceBackend = "GPU-FP16"
+                inferenceBackend = "GPU-FP32"
                 return interp
             } catch (_: Throwable) {
                 runCatching { delegate?.close() }
@@ -234,7 +250,10 @@ class ArCoordinator(private val appContext: Context) {
         val controller = createPlacementController(created)
         placementController = controller
         controller.nodeDisposer = { node ->
-            (node as? PlacedItem)?.let { placements.remove(it) }
+            (node as? PlacedItem)?.let {
+                placements.remove(it)
+                refreshOverlaps()
+            }
         }
 
         // Preload TFLite model once into memory so keyframe scans avoid cold-load latency.
@@ -263,31 +282,75 @@ class ArCoordinator(private val appContext: Context) {
 
     // ── Placement + gestures (called from the Compose gesture overlay) ─────
 
-    fun tap(x: Float, y: Float) {
-        val frame = currentFrame ?: return
-        val controller = if (::placementController.isInitialized) placementController else return
+    /**
+     * Selects the placed item closest to the touch point (exact ray bounding sphere first,
+     * then nearest projected screen-space center within 180px).
+     */
+    fun selectItemNear(screenX: Float, screenY: Float): Boolean {
+        val frame = currentFrame ?: return false
+        val controller = if (::placementController.isInitialized) placementController else return false
+        if (placements.isEmpty()) return false
 
-        // Select an existing placed object if the tap ray hits its bounding sphere.
-        val tapRay = buildWorldRay(frame, x, y)
-        if (tapRay != null && placements.isNotEmpty()) {
+        val tapRay = buildWorldRay(frame, screenX, screenY)
+        val hitId = if (tapRay != null) {
             val bounds = placements.map { item ->
                 SelectableBounds(
                     id = item.id,
                     worldCenter = item.worldCenter(),
-                    radiusMeters = (0.45f * item.scale).coerceAtLeast(0.2f),
+                    radiusMeters = (0.45f * item.scale).coerceAtLeast(0.25f),
                 )
             }
-            val hitId = PlaneMath.selectClosestItem(tapRay, bounds)
-            if (hitId != null) {
-                val matched = controller.getPlacedIds().firstOrNull { id ->
-                    (controller.getNodeForModel(id) as? PlacedItem)?.id == hitId
-                }
-                if (matched != null) {
-                    controller.selectModel(matched)
-                    return
-                }
+            PlaneMath.selectClosestItem(tapRay, bounds)
+        } else {
+            null
+        } ?: projectNearestItemScreenSpace(frame, screenX, screenY)
+
+        if (hitId != null) {
+            val matched = controller.getPlacedIds().firstOrNull { id ->
+                (controller.getNodeForModel(id) as? PlacedItem)?.id == hitId
+            }
+            if (matched != null) {
+                controller.selectModel(matched)
+                return true
             }
         }
+        return false
+    }
+
+    private fun projectNearestItemScreenSpace(frame: Frame, touchX: Float, touchY: Float): String? {
+        if (viewWidth <= 0 || viewHeight <= 0) return null
+        val vp = runCatching {
+            val proj = FloatArray(16)
+            val view = FloatArray(16)
+            val out = FloatArray(16)
+            frame.camera.getProjectionMatrix(proj, 0, 0.1f, 50f)
+            frame.camera.getViewMatrix(view, 0)
+            Matrix.multiplyMM(out, 0, proj, 0, view, 0)
+            out
+        }.getOrNull() ?: return null
+
+        val projected = mutableListOf<Triple<String, Float, Float>>()
+        for (item in placements) {
+            val p = item.worldCenter()
+            val clipX = vp[0] * p.x + vp[4] * p.y + vp[8] * p.z + vp[12]
+            val clipY = vp[1] * p.x + vp[5] * p.y + vp[9] * p.z + vp[13]
+            val clipW = vp[3] * p.x + vp[7] * p.y + vp[11] * p.z + vp[15]
+            if (clipW <= 1e-4f) continue
+            val sx = ((clipX / clipW) + 1f) * 0.5f * viewWidth
+            val sy = (1f - (clipY / clipW)) * 0.5f * viewHeight
+            projected.add(Triple(item.id, sx, sy))
+        }
+        return PlaneMath.selectNearestScreenPoint(touchX, touchY, projected, maxDistancePx = 180f)
+    }
+
+    fun tap(x: Float, y: Float) {
+        val frame = currentFrame ?: return
+        val controller = if (::placementController.isInitialized) placementController else return
+
+        // Select an existing placed object if the tap hits or lands near one.
+        if (selectItemNear(x, y)) return
+
+        val tapRay = buildWorldRay(frame, x, y)
 
         try {
             if (controller.onTap(frame, x, y)) {
@@ -296,6 +359,7 @@ class ArCoordinator(private val appContext: Context) {
                 val item = id?.let { controller.getNodeForModel(it) } as? PlacedItem
                 if (item != null && item !in placements) placements.add(item)
                 lastError = null
+                refreshOverlaps()
             } else if (keyframeFloorY != null && tapRay != null) {
                 val rawFloorHit = PlaneMath.intersectHorizontalPlane(tapRay, keyframeFloorY!!)
                 val clampedHit = rawFloorHit?.let { clampHorizontalDistance(frame, it, MIN_PLACE_DISTANCE_M, MAX_PLACE_DISTANCE_M) }
@@ -311,6 +375,7 @@ class ArCoordinator(private val appContext: Context) {
                     val dist = distanceFromCamera(frame, clampedHit)
                     mlStatus = "Placed @ ${"%.1f".format(dist)}m (est floor)"
                     lastError = null
+                    refreshOverlaps()
                 } else {
                     lastError = "Tap lower in view to hit the floor plane"
                 }
@@ -364,6 +429,26 @@ class ArCoordinator(private val appContext: Context) {
         val localHit = anchorPose.inverse().transformPoint(floatArrayOf(worldHit.x, worldHit.y, worldHit.z))
         item.localX = localHit[0]
         item.localZ = localHit[2]
+
+        refreshOverlaps()
+    }
+
+    /** Recomputes the soft overlap warning. It never blocks placement or dragging. */
+    private fun refreshOverlaps() {
+        val footprints = placements.map { item ->
+            SelectableBounds(
+                id = item.id,
+                worldCenter = item.worldCenter(),
+                radiusMeters = (0.35f * item.scale).coerceAtLeast(0.2f),
+            )
+        }
+        overlappingItemIds = PlaneMath.overlappingIds(footprints)
+        overlapWarning = overlappingItemIds.isNotEmpty()
+        if (overlapWarning) {
+            lastError = OVERLAP_MESSAGE
+        } else if (lastError == OVERLAP_MESSAGE) {
+            lastError = null
+        }
     }
 
     /** Projects a world point onto the captured keyframe and checks its floor clearance mask. */
@@ -421,6 +506,7 @@ class ArCoordinator(private val appContext: Context) {
         placementController.clearAllModels()
         placements.clear()
         placedCount = 0
+        refreshOverlaps()
     }
 
     // ── Depth mode management ────────────────────────────────────────────────
@@ -516,7 +602,10 @@ class ArCoordinator(private val appContext: Context) {
                     keyframeViewProj = capturedViewProj
                     collisionBlocked = false
                     val floorPct = ((floor?.floorCoverage ?: 0f) * 100f).toInt()
-                    mlStatus = "Scan ${elapsedMs}ms [$inferenceBackend] | floor ${floorPct}%"
+                    val badCount = keyframe.disparity.count { !it.isFinite() }
+                    val badPct = (badCount * 100f / keyframe.disparity.size.coerceAtLeast(1)).toInt()
+                    mlStatus = "Scan ${elapsedMs}ms [$inferenceBackend] | floor ${floorPct}% | " +
+                        "rng=[${"%.2f".format(keyframe.p02)},${"%.2f".format(keyframe.p98)}] nan=${badPct}%"
                 } else {
                     mlStatus = "Keyframe depth inference failed"
                 }
@@ -538,6 +627,7 @@ class ArCoordinator(private val appContext: Context) {
     companion object {
         // Handheld phone height prior when no tracked horizontal ARCore plane exists yet.
         // Using 1.0m avoids over-estimating floor depth when seated or holding at waist/chest height.
+        private const val OVERLAP_MESSAGE = "Overlaps another object"
         private const val DEFAULT_CAMERA_HEIGHT_METERS = 1.0f
         private const val MIN_PLACE_DISTANCE_M = 0.8f
         private const val MAX_PLACE_DISTANCE_M = 5.0f
@@ -558,6 +648,7 @@ fun ARSceneHost(coordinator: ArCoordinator, modifier: Modifier = Modifier) {
     val modelLoader = rememberModelLoader(engine)
     val materialLoader = rememberMaterialLoader(engine)
     val cameraStream = rememberARCameraStream(materialLoader)
+    val context = LocalContext.current
 
     Box(
         modifier = modifier
@@ -607,7 +698,9 @@ fun ARSceneHost(coordinator: ArCoordinator, modifier: Modifier = Modifier) {
             cameraStream.isDepthOcclusionEnabled = false
         }
 
-        // Gesture overlay: tap = place, single-finger drag = reposition, pinch = scale, twist = rotate.
+        // Gesture overlay: tap = select/place, single-finger drag = select nearest & reposition,
+        // two-finger twist = horizontal yaw rotation (pinch-to-resize intentionally disabled so
+        // furniture preserves real-world 1:1 metric scale).
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -615,6 +708,7 @@ fun ARSceneHost(coordinator: ArCoordinator, modifier: Modifier = Modifier) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         var dragOrTransform = false
+                        var dragSelectionLocked = false
                         var lastPosition = down.position
                         val initialDownPosition = down.position
 
@@ -628,6 +722,10 @@ fun ARSceneHost(coordinator: ArCoordinator, modifier: Modifier = Modifier) {
                                     val dragDistance = (change.position - initialDownPosition).getDistance()
                                     val touchSlop = viewConfiguration.touchSlop
                                     if (dragDistance > touchSlop) {
+                                        if (!dragSelectionLocked) {
+                                            coordinator.selectItemNear(initialDownPosition.x, initialDownPosition.y)
+                                            dragSelectionLocked = true
+                                        }
                                         dragOrTransform = true
                                         val pan = change.position - lastPosition
                                         coordinator.drag(pan.x, pan.y, change.position.x, change.position.y)
@@ -637,12 +735,10 @@ fun ARSceneHost(coordinator: ArCoordinator, modifier: Modifier = Modifier) {
                                 }
                             } else if (pointerCount > 1) {
                                 dragOrTransform = true
-                                val zoom = event.calculateZoom()
                                 val rotation = event.calculateRotation()
                                 val pan = event.calculatePan()
                                 val centroid = event.calculateCentroid()
 
-                                if (zoom != 1f) coordinator.pinch(zoom)
                                 if (rotation != 0f) {
                                     coordinator.twist(Math.toRadians(rotation.toDouble()).toFloat())
                                 }
@@ -688,22 +784,98 @@ fun ARSceneHost(coordinator: ArCoordinator, modifier: Modifier = Modifier) {
             }
         }
 
-        // Single-shot keyframe capture trigger (model stays resident in memory).
-        Button(
-            onClick = { coordinator.captureKeyframe() },
-            enabled = !coordinator.isScanningKeyframe,
+        // Right-hand quick controls: Screenshot (PixelCopy including AR SurfaceView) + Scan room.
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 12.dp, bottom = 84.dp)
-                .testTag("scan_room_button"),
+                .padding(end = 12.dp, bottom = 84.dp),
         ) {
-            Text(
-                when {
-                    coordinator.isScanningKeyframe -> "Scanning…"
-                    coordinator.lastKeyframe != null -> "Re-scan"
-                    else -> "Scan room"
-                },
-            )
+            Button(
+                onClick = { captureFullScreenshot(context, coordinator) },
+                modifier = Modifier.testTag("screenshot_button"),
+            ) {
+                Text("Shot")
+            }
+            Button(
+                onClick = { coordinator.captureKeyframe() },
+                enabled = !coordinator.isScanningKeyframe,
+                modifier = Modifier.testTag("scan_room_button"),
+            ) {
+                Text(
+                    when {
+                        coordinator.isScanningKeyframe -> "Scanning…"
+                        coordinator.lastKeyframe != null -> "Re-scan"
+                        else -> "Scan room"
+                    },
+                )
+            }
         }
+    }
+}
+
+private fun Context.findActivity(): Activity? {
+    var ctx: Context? = this
+    while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return null
+}
+
+/** Captures the full window (AR camera feed + 3D Filament objects + Compose HUD) to Pictures/ARVR. */
+private fun captureFullScreenshot(context: Context, coordinator: ArCoordinator) {
+    val window = context.findActivity()?.window ?: run {
+        coordinator.mlStatus = "Screenshot failed: no active window"
+        return
+    }
+    val decor = window.decorView
+    val w = decor.width
+    val h = decor.height
+    if (w <= 0 || h <= 0) {
+        coordinator.mlStatus = "Screenshot failed: empty viewport"
+        return
+    }
+
+    val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    PixelCopy.request(
+        window,
+        bitmap,
+        { result ->
+            if (result != PixelCopy.SUCCESS) {
+                bitmap.recycle()
+                coordinator.mlStatus = "Screenshot failed (code $result)"
+                return@request
+            }
+            val saved = saveBitmapToPictures(context, bitmap)
+            bitmap.recycle()
+            coordinator.mlStatus = if (saved != null) "Saved: $saved" else "Screenshot save failed"
+        },
+        Handler(Looper.getMainLooper()),
+    )
+}
+
+private fun saveBitmapToPictures(context: Context, bitmap: Bitmap): String? {
+    val filename = "arvr_${System.currentTimeMillis()}.png"
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/ARVR")
+        put(MediaStore.Images.Media.IS_PENDING, 1)
+    }
+    val resolver = context.contentResolver
+    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+    return try {
+        resolver.openOutputStream(uri)?.use { stream ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+        }
+        values.clear()
+        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+        "Pictures/ARVR/$filename"
+    } catch (_: Exception) {
+        runCatching { resolver.delete(uri, null, null) }
+        null
     }
 }
