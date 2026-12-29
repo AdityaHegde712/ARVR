@@ -29,11 +29,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,12 +52,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.arvr.app.model.FurnitureModel
 import com.arvr.app.model.ModelRepository
+import com.arvr.app.ui.DepthModelReadiness
+import com.arvr.app.ui.RoomScanButton
 import com.google.ar.core.Anchor
 import com.google.ar.core.Config
 import com.google.ar.core.Frame
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
 import io.github.sceneview.ar.ARSceneView
+import io.github.sceneview.ar.scene.PlaneRenderer
 import io.github.sceneview.math.Position
 import io.github.sceneview.math.Rotation
 import io.github.sceneview.math.Scale
@@ -63,6 +68,7 @@ import io.github.sceneview.rememberEngine
 import io.github.sceneview.rememberMaterialLoader
 import io.github.sceneview.rememberModelInstance
 import io.github.sceneview.rememberModelLoader
+import io.github.sceneview.rememberScene
 import io.github.sceneview.ar.rememberARCameraStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -70,6 +76,8 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.gpu.CompatibilityList
@@ -103,6 +111,8 @@ class PlacedItem(
     /** Yaw in degrees (starts at the model's default; pitch/roll stay gravity-locked). */
     var yawDegrees: Float by mutableStateOf(model.defaultYawDegrees)
 
+    val footprintRadius: Float get() = (0.35f * scale).coerceAtLeast(0.2f)
+
     fun worldCenter(): Vec3 {
         val pose = runCatching { anchor.pose }.getOrNull() ?: return Vec3(localX, planeY, localZ)
         val local = floatArrayOf(localX, 0.4f * scale, localZ)
@@ -134,6 +144,9 @@ class ArCoordinator(private val appContext: Context) {
     var lastError: String? by mutableStateOf(null)
     var mlStatus: String? by mutableStateOf(null)
         internal set
+    internal var depthModelReadiness: DepthModelReadiness by mutableStateOf(DepthModelReadiness.Waiting)
+        private set
+    private val depthModelLoadMutex = Mutex()
     var isScanningKeyframe: Boolean by mutableStateOf(false)
         private set
     var lastKeyframe: KeyframeDepth? by mutableStateOf(null)
@@ -258,9 +271,7 @@ class ArCoordinator(private val appContext: Context) {
 
         // Preload TFLite model once into memory so keyframe scans avoid cold-load latency.
         scope.launch {
-            mlStatus = "Loading depth model…"
-            val ok = enableMlFallback()
-            mlStatus = if (ok) "Model ready — tap Scan room" else "Depth model failed to load"
+            if (enableMlFallback()) mlStatus = "Depth model ready — tap Scan room"
         }
     }
 
@@ -439,7 +450,7 @@ class ArCoordinator(private val appContext: Context) {
             SelectableBounds(
                 id = item.id,
                 worldCenter = item.worldCenter(),
-                radiusMeters = (0.35f * item.scale).coerceAtLeast(0.2f),
+                radiusMeters = item.footprintRadius,
             )
         }
         overlappingItemIds = PlaneMath.overlappingIds(footprints)
@@ -512,23 +523,32 @@ class ArCoordinator(private val appContext: Context) {
     // ── Depth mode management ────────────────────────────────────────────────
 
     /** Loads the ML model (if bundled) and switches to ML mode. Returns success. */
-    suspend fun enableMlFallback(): Boolean {
-        val manager = depthManager ?: return false
-        val loaded = withContext(mlDispatcher) { mlDepthSource.load(appContext) }
-        if (!loaded) {
-            mlStatus = "ML depth model not bundled — occlusion disabled"
-            return false
+    suspend fun enableMlFallback(): Boolean = depthModelLoadMutex.withLock {
+        val manager = depthManager ?: return@withLock false
+        if (depthModelReadiness != DepthModelReadiness.Ready) {
+            depthModelReadiness = DepthModelReadiness.Loading
+            var loaded = false
+            try {
+                loaded = withContext(mlDispatcher) { mlDepthSource.load(appContext) }
+            } finally {
+                depthModelReadiness =
+                    if (loaded) DepthModelReadiness.Ready else DepthModelReadiness.Unavailable
+            }
+            if (!loaded) {
+                mlStatus = "Could not load the depth model"
+                return@withLock false
+            }
         }
         manager.attachMlSource(mlDepthSource)
         val ok = manager.setMode(DepthMode.ML)
         depthMode = manager.getMode()
         if (ok) mlStatus = "ML depth ready [$inferenceBackend]"
-        return ok
+        ok
     }
 
     fun requestDepthMode(mode: DepthMode) {
         val manager = depthManager ?: return
-        if (mode == DepthMode.ML && !mlDepthSource.isAvailable()) {
+        if (mode == DepthMode.ML && depthModelReadiness != DepthModelReadiness.Ready) {
             scope.launch { enableMlFallback() }
             return
         }
@@ -538,19 +558,11 @@ class ArCoordinator(private val appContext: Context) {
 
     /** Captures a single portrait keyframe and runs the bundled TFLite model once. */
     fun captureKeyframe() {
+        if (depthModelReadiness != DepthModelReadiness.Ready || isScanningKeyframe) return
         val frame = currentFrame ?: run {
             mlStatus = "Camera frame not ready yet"
             return
         }
-        if (isScanningKeyframe) return
-        if (!mlDepthSource.isAvailable()) {
-            scope.launch {
-                val ok = enableMlFallback()
-                if (ok) captureKeyframe() else mlStatus = "Depth model unavailable"
-            }
-            return
-        }
-
         val yuv = try {
             val image = frame.acquireCameraImage()
             try {
@@ -648,6 +660,19 @@ fun ARSceneHost(coordinator: ArCoordinator, modifier: Modifier = Modifier) {
     val modelLoader = rememberModelLoader(engine)
     val materialLoader = rememberMaterialLoader(engine)
     val cameraStream = rememberARCameraStream(materialLoader)
+    val scene = rememberScene(engine)
+    // The default renderer only draws the plane at the center of the camera.
+    val planeGrid = remember(engine, materialLoader, scene) {
+        PlaneRenderer(engine, materialLoader, scene).apply {
+            planeRendererMode = PlaneRenderer.PlaneRendererMode.RENDER_ALL
+        }
+    }
+    DisposableEffect(planeGrid) {
+        onDispose { planeGrid.destroy() }
+    }
+    val overlapMaterial = remember(materialLoader) {
+        materialLoader.createUnlitColorInstance(Color(0xCCFF6659))
+    }
     val context = LocalContext.current
 
     Box(
@@ -664,7 +689,8 @@ fun ARSceneHost(coordinator: ArCoordinator, modifier: Modifier = Modifier) {
             modelLoader = modelLoader,
             materialLoader = materialLoader,
             cameraStream = cameraStream,
-            planeRenderer = true,
+            scene = scene,
+            planeRenderer = false,
             depthMode = Config.DepthMode.DISABLED,
             sessionConfiguration = { session, config ->
                 coordinator.configureSession(session, config)
@@ -674,6 +700,7 @@ fun ARSceneHost(coordinator: ArCoordinator, modifier: Modifier = Modifier) {
             },
             onSessionUpdated = { session, frame ->
                 coordinator.onSessionUpdated(session, frame)
+                planeGrid.update(session, frame)
             },
         ) {
             coordinator.placements.forEach { item ->
@@ -687,6 +714,21 @@ fun ARSceneHost(coordinator: ArCoordinator, modifier: Modifier = Modifier) {
                                 scale = Scale(item.scale),
                                 rotation = Rotation(y = item.yawDegrees),
                             )
+                            if (item.id in coordinator.overlappingItemIds) {
+                                TorusNode(
+                                    majorRadius = item.footprintRadius,
+                                    minorRadius = 0.009f,
+                                    majorSegments = 40,
+                                    minorSegments = 8,
+                                    position = Position(x = item.localX, y = 0.015f, z = item.localZ),
+                                    materialInstance = overlapMaterial,
+                                    apply = {
+                                        isTouchable = false
+                                        isShadowCaster = false
+                                        isShadowReceiver = false
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -798,19 +840,12 @@ fun ARSceneHost(coordinator: ArCoordinator, modifier: Modifier = Modifier) {
             ) {
                 Text("Shot")
             }
-            Button(
+            RoomScanButton(
+                readiness = coordinator.depthModelReadiness,
+                scanning = coordinator.isScanningKeyframe,
+                hasKeyframe = coordinator.lastKeyframe != null,
                 onClick = { coordinator.captureKeyframe() },
-                enabled = !coordinator.isScanningKeyframe,
-                modifier = Modifier.testTag("scan_room_button"),
-            ) {
-                Text(
-                    when {
-                        coordinator.isScanningKeyframe -> "Scanning…"
-                        coordinator.lastKeyframe != null -> "Re-scan"
-                        else -> "Scan room"
-                    },
-                )
-            }
+            )
         }
     }
 }
