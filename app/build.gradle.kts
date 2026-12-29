@@ -33,6 +33,18 @@ android {
         compose = true
     }
 
+    androidResources {
+        // GLBs barely compress, and stored uncompressed they can be opened by file descriptor.
+        noCompress += "glb"
+    }
+
+    packaging {
+        resources {
+            // JUnit 5 jars pulled in by mockk-android each ship these, which breaks the test APK.
+            excludes += setOf("META-INF/LICENSE.md", "META-INF/LICENSE-notice.md")
+        }
+    }
+
     testOptions {
         unitTests {
             isReturnDefaultValues = true
