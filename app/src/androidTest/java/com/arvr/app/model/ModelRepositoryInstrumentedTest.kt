@@ -26,8 +26,8 @@ class ModelRepositoryInstrumentedTest {
         val models = repository.listModels()
 
         assertTrue(
-            models.size >= 3,
             "expected at least 3 furniture models, found ${models.size} (task T3.2)",
+            models.size >= 3,
         )
         assertTrue(models.all { it.assetPath.endsWith(".glb") })
         assertTrue(models.none { it.assetPath.substringAfterLast('/').startsWith("_") })
@@ -52,7 +52,7 @@ class ModelRepositoryInstrumentedTest {
         val instance = repository.loadModel(models.first().id)
 
         assertEquals(models.first().id, instance.model.id)
-        assertTrue(instance.glbBytes.size > 4, "glb bytes must be non-empty")
+        assertTrue("glb bytes must be non-empty", instance.glbBytes.size > 4)
         val magic = instance.glbBytes.copyOfRange(0, 4).toString(Charsets.US_ASCII)
         assertEquals("glTF", magic)
     }

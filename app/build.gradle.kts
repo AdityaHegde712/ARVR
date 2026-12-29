@@ -33,6 +33,13 @@ android {
         compose = true
     }
 
+    packaging {
+        resources {
+            // JUnit 5 jars pulled in by mockk-android each ship these, which breaks the test APK.
+            excludes += setOf("META-INF/LICENSE.md", "META-INF/LICENSE-notice.md")
+        }
+    }
+
     testOptions {
         unitTests {
             isReturnDefaultValues = true

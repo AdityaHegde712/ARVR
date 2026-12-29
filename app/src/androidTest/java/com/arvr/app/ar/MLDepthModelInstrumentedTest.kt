@@ -4,7 +4,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.tensorflow.lite.DataType
@@ -36,11 +35,13 @@ class MLDepthModelInstrumentedTest {
     }
 
     private fun loadInterpreter(): Interpreter {
-        val bytes = readAssetBytes(modelAssetPath)
-        if (bytes == null) {
-            fail("Depth Anything V2 Small float TFLite model missing at assets/$modelAssetPath (task T2.4)")
-        }
-        return Interpreter(bytes)
+        val bytes = readAssetBytes(modelAssetPath) ?: throw AssertionError(
+            "Depth Anything V2 Small float TFLite model missing at assets/$modelAssetPath (task T2.4)",
+        )
+        val buffer = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
+        buffer.put(bytes)
+        buffer.rewind()
+        return Interpreter(buffer)
     }
 
     @Test
@@ -87,8 +88,8 @@ class MLDepthModelInstrumentedTest {
 
             assertEquals(518 * 518, values.size)
             for (v in values) {
-                assertTrue(v.isFinite(), "depth value must be finite but was $v")
-                assertTrue(v in 0f..255f, "depth value $v outside [0, 255]")
+                assertTrue("depth value must be finite but was $v", v.isFinite())
+                assertTrue("depth value $v outside [0, 255]", v in 0f..255f)
             }
         } finally {
             interpreter.close()
