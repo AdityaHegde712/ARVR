@@ -1,0 +1,545 @@
+package com.arvr.app.roomui
+
+import com.arvr.app.model.FurnitureModel
+import com.arvr.app.room.CURRENT_ROOM_SCHEMA_VERSION
+import com.arvr.app.room.Corner
+import com.arvr.app.room.Evidence
+import com.arvr.app.room.FitResult
+import com.arvr.app.room.FitVerdict
+import com.arvr.app.room.HingeSide
+import com.arvr.app.room.Measured
+import com.arvr.app.room.ModelBounds
+import com.arvr.app.room.Obstacle
+import com.arvr.app.room.Opening
+import com.arvr.app.room.OpeningKind
+import com.arvr.app.room.OpensInto
+import com.arvr.app.room.Placement
+import com.arvr.app.room.Polygon
+import com.arvr.app.room.ReferenceLength
+import com.arvr.app.room.Review
+import com.arvr.app.room.RoomLayout
+import com.arvr.app.room.RoomProposal
+import com.arvr.app.room.RoomStorage
+import com.arvr.app.room.ScaleEvidence
+import com.arvr.app.room.Source
+import com.arvr.app.room.SweptFitEvaluator
+import com.arvr.app.room.Swing
+import com.arvr.app.room.UndoHistory
+import com.arvr.app.room.Wall
+import java.io.File
+import java.util.UUID
+import kotlin.math.abs
+
+/**
+ * Pure-Kotlin state holder for the virtual room editor.
+ * Owns an immutable [RoomLayout], [UndoHistory], and [SweptFitEvaluator].
+ */
+class RoomEditorState(
+    initialLayout: RoomLayout = createDefaultRectRoom(),
+    private val evaluator: SweptFitEvaluator = SweptFitEvaluator(),
+    private val onCommit: ((RoomLayout) -> Unit)? = null,
+) {
+    private val history = UndoHistory(initialLayout)
+
+    var layout: RoomLayout
+        get() = history.current
+        private set(_) = Unit
+
+    var selectedPlacementId: String? = null
+        private set
+
+    var selectedObstacleId: String? = null
+        private set
+
+    var fitResults: Map<String, FitResult> = emptyMap()
+        private set
+
+    var activeFitResult: FitResult? = null
+        private set
+
+    val canUndo: Boolean get() = history.canUndo
+    val canRedo: Boolean get() = history.canRedo
+
+    val selectedPlacement: Placement?
+        get() = selectedPlacementId?.let { id -> layout.placements.find { it.id == id } }
+
+    val selectedObstacle: Obstacle?
+        get() = selectedObstacleId?.let { id -> layout.obstacles.find { it.id == id } }
+
+    init {
+        recomputeFits()
+    }
+
+    fun updateRoomDimensions(
+        widthM: Float,
+        lengthM: Float,
+        heightM: Float,
+        doorWidthM: Float? = null,
+        checkLengthM: Float? = null,
+    ) {
+        val current = layout
+        val w = widthM.coerceAtLeast(0.5f)
+        val l = lengthM.coerceAtLeast(0.5f)
+        val h = heightM.coerceAtLeast(1.5f)
+
+        val corners = listOf(
+            Corner("c0", 0f, 0f),
+            Corner("c1", w, 0f),
+            Corner("c2", w, -l),
+            Corner("c3", 0f, -l),
+        )
+        val confirmedEvidence = Evidence(Source.USER_MEASURED, Review.CONFIRMED, 0.01f)
+        val walls = listOf(
+            Wall("w0", "c0", "c1", confirmedEvidence),
+            Wall("w1", "c1", "c2", confirmedEvidence),
+            Wall("w2", "c2", "c3", confirmedEvidence),
+            Wall("w3", "c3", "c0", confirmedEvidence),
+        )
+        val openings = if (doorWidthM != null && doorWidthM > 0f) {
+            val safeWidth = doorWidthM.coerceAtMost(w - 0.1f)
+            val offset = ((w - safeWidth) * 0.5f).coerceAtLeast(0f)
+            listOf(
+                Opening(
+                    id = "door-1",
+                    wallId = "w0",
+                    kind = OpeningKind.DOOR,
+                    offsetM = offset,
+                    widthM = safeWidth,
+                    sillM = 0f,
+                    heightM = minOf(2.1f, h - 0.1f),
+                    swing = Swing(HingeSide.START, OpensInto.ROOM, 90f),
+                    evidence = confirmedEvidence,
+                ),
+            )
+        } else {
+            emptyList()
+        }
+
+        val scale = if (checkLengthM != null && checkLengthM > 0f) {
+            ScaleEvidence(
+                calibration = ReferenceLength("Width", w, confirmedEvidence),
+                verification = ReferenceLength("Check length", checkLengthM, confirmedEvidence),
+                verificationErrorM = abs(checkLengthM - l),
+            )
+        } else {
+            ScaleEvidence(
+                calibration = ReferenceLength("Width", w, confirmedEvidence),
+                verification = null,
+                verificationErrorM = null,
+            )
+        }
+
+        val observedFloor = if (current.observedFloor.isNotEmpty()) {
+            listOf(Polygon(corners))
+        } else {
+            emptyList()
+        }
+
+        commit(
+            current.copy(
+                revision = current.revision + 1L,
+                corners = corners,
+                walls = walls,
+                ceilingHeight = Measured(h, confirmedEvidence),
+                openings = openings,
+                observedFloor = observedFloor,
+                scale = scale,
+            ),
+        )
+    }
+
+    fun addObstacle(obstacle: Obstacle) {
+        val current = layout
+        commit(
+            current.copy(
+                revision = current.revision + 1L,
+                obstacles = current.obstacles + obstacle,
+            ),
+        )
+        selectedObstacleId = obstacle.id
+        selectedPlacementId = null
+    }
+
+    fun updateObstacle(obstacle: Obstacle) {
+        val current = layout
+        if (current.obstacles.none { it.id == obstacle.id }) return
+        commit(
+            current.copy(
+                revision = current.revision + 1L,
+                obstacles = current.obstacles.map { if (it.id == obstacle.id) obstacle else it },
+            ),
+        )
+    }
+
+    fun removeObstacle(obstacleId: String) {
+        val current = layout
+        if (current.obstacles.none { it.id == obstacleId }) return
+        commit(
+            current.copy(
+                revision = current.revision + 1L,
+                obstacles = current.obstacles.filterNot { it.id == obstacleId },
+            ),
+        )
+        if (selectedObstacleId == obstacleId) {
+            selectedObstacleId = null
+        }
+    }
+
+    fun confirmObstacle(obstacleId: String) {
+        val existing = layout.obstacles.find { it.id == obstacleId } ?: return
+        if (existing.evidence.review == Review.CONFIRMED) return
+        updateObstacle(existing.copy(evidence = existing.evidence.copy(review = Review.CONFIRMED)))
+    }
+
+    fun attestFullFloorObserved(observed: Boolean) {
+        val current = layout
+        val nextFloor = if (observed) listOf(Polygon(current.corners)) else emptyList()
+        commit(
+            current.copy(
+                revision = current.revision + 1L,
+                observedFloor = nextFloor,
+            ),
+        )
+    }
+
+    fun placeModel(
+        model: FurnitureModel,
+        bounds: ModelBounds,
+        assetSha256: String,
+        x: Float? = null,
+        z: Float? = null,
+    ): Placement {
+        val current = layout
+        val center = roomCenter(current)
+        val placement = Placement(
+            id = "place-${UUID.randomUUID().toString().take(8)}",
+            modelId = model.id,
+            x = x ?: center.first,
+            z = z ?: center.second,
+            elevationM = 0f,
+            yawDeg = model.defaultYawDegrees,
+            bounds = bounds,
+            assetSha256 = assetSha256,
+        )
+        selectedPlacementId = placement.id
+        selectedObstacleId = null
+        commit(
+            current.copy(
+                revision = current.revision + 1L,
+                placements = current.placements + placement,
+            ),
+        )
+        return placement
+    }
+
+    fun selectPlacement(id: String?) {
+        selectedPlacementId = id?.takeIf { target -> layout.placements.any { it.id == target } }
+        if (selectedPlacementId != null) {
+            selectedObstacleId = null
+            activeFitResult = fitResults[selectedPlacementId]
+        } else {
+            activeFitResult = null
+        }
+    }
+
+    fun selectObstacle(id: String?) {
+        selectedObstacleId = id?.takeIf { target -> layout.obstacles.any { it.id == target } }
+        if (selectedObstacleId != null) {
+            selectedPlacementId = null
+            activeFitResult = null
+        }
+    }
+
+    /**
+     * Sweeps the selected placement toward ([targetX], [targetZ]).
+     * On [FitVerdict.BLOCKED], stops at the last non-BLOCKED pose along the segment.
+     */
+    fun moveSelected(targetX: Float, targetZ: Float): FitResult? {
+        val current = selectedPlacement ?: return null
+        val target = current.copy(x = targetX, z = targetZ)
+        val fullResult = evaluator.evaluateSweep(layout, current, target)
+
+        if (fullResult.verdict != FitVerdict.BLOCKED) {
+            commitPlacementReplacement(target)
+            activeFitResult = fullResult
+            return fullResult
+        }
+
+        // Binary search for the last non-BLOCKED prefix along [0, 1].
+        var lo = 0.0
+        var hi = 1.0
+        repeat(12) {
+            val mid = 0.5 * (lo + hi)
+            val probe = current.copy(
+                x = (current.x + (targetX - current.x) * mid).toFloat(),
+                z = (current.z + (targetZ - current.z) * mid).toFloat(),
+            )
+            if (evaluator.evaluateSweep(layout, current, probe).verdict == FitVerdict.BLOCKED) {
+                hi = mid
+            } else {
+                lo = mid
+            }
+        }
+        if (lo > 0.001) {
+            val safeStop = current.copy(
+                x = (current.x + (targetX - current.x) * lo).toFloat(),
+                z = (current.z + (targetZ - current.z) * lo).toFloat(),
+            )
+            commitPlacementReplacement(safeStop)
+        }
+        activeFitResult = fullResult
+        return fullResult
+    }
+
+    /**
+     * Rotates the selected placement by [deltaDeg] around its pivot (no resizing!).
+     */
+    fun rotateSelected(deltaDeg: Float): FitResult? {
+        val current = selectedPlacement ?: return null
+        val target = current.copy(yawDeg = current.yawDeg + deltaDeg)
+        val result = evaluator.evaluateSweep(layout, current, target)
+        if (result.verdict != FitVerdict.BLOCKED) {
+            commitPlacementReplacement(target)
+        }
+        activeFitResult = result
+        return result
+    }
+
+    fun removeSelected() {
+        val pId = selectedPlacementId
+        if (pId != null) {
+            val current = layout
+            selectedPlacementId = null
+            commit(
+                current.copy(
+                    revision = current.revision + 1L,
+                    placements = current.placements.filterNot { it.id == pId },
+                ),
+            )
+            return
+        }
+        val oId = selectedObstacleId
+        if (oId != null) {
+            removeObstacle(oId)
+        }
+    }
+
+    fun undo(): Boolean {
+        if (history.undo() == null) return false
+        syncSelection()
+        recomputeFits()
+        onCommit?.invoke(layout)
+        return true
+    }
+
+    fun redo(): Boolean {
+        if (history.redo() == null) return false
+        syncSelection()
+        recomputeFits()
+        onCommit?.invoke(layout)
+        return true
+    }
+
+    /**
+     * Merges a backend [RoomProposal] without ever overwriting [Review.CONFIRMED] elements.
+     */
+    fun mergeProposal(proposal: RoomProposal) {
+        val current = layout
+
+        val nextWalls = mergeByIdPreservingConfirmed(
+            existing = current.walls,
+            proposed = proposal.proposedWalls,
+            idOf = { it.id },
+            isConfirmed = { it.evidence.review == Review.CONFIRMED },
+        )
+
+        val nextOpenings = mergeByIdPreservingConfirmed(
+            existing = current.openings,
+            proposed = proposal.proposedOpenings,
+            idOf = { it.id },
+            isConfirmed = { it.evidence.review == Review.CONFIRMED },
+        )
+
+        val nextObstacles = mergeByIdPreservingConfirmed(
+            existing = current.obstacles,
+            proposed = proposal.proposedObstacles,
+            idOf = { it.id },
+            isConfirmed = { it.evidence.review == Review.CONFIRMED },
+        )
+
+        val nextCeiling = if (current.ceilingHeight.evidence.review == Review.CONFIRMED) {
+            current.ceilingHeight
+        } else {
+            proposal.ceilingHeight ?: current.ceilingHeight
+        }
+
+        // Only replace corners if no wall is confirmed and proposal supplies a full outer ring.
+        val anyWallConfirmed = current.walls.any { it.evidence.review == Review.CONFIRMED }
+        val nextCorners = if (!anyWallConfirmed && proposal.proposedCorners.size >= 3) {
+            proposal.proposedCorners
+        } else {
+            current.corners
+        }
+
+        val nextObservedFloor = if (proposal.proposedObservedFloor.isNotEmpty()) {
+            current.observedFloor + proposal.proposedObservedFloor
+        } else {
+            current.observedFloor
+        }
+
+        commit(
+            current.copy(
+                revision = current.revision + 1L,
+                corners = nextCorners,
+                walls = nextWalls,
+                ceilingHeight = nextCeiling,
+                openings = nextOpenings,
+                obstacles = nextObstacles,
+                observedFloor = nextObservedFloor,
+                reconstruction = proposal.reconstruction,
+            ),
+        )
+    }
+
+    private fun <T> mergeByIdPreservingConfirmed(
+        existing: List<T>,
+        proposed: List<T>,
+        idOf: (T) -> String,
+        isConfirmed: (T) -> Boolean,
+    ): List<T> {
+        val map = LinkedHashMap<String, T>()
+        existing.forEach { map[idOf(it)] = it }
+        for (item in proposed) {
+            val id = idOf(item)
+            val prev = map[id]
+            if (prev == null || !isConfirmed(prev)) {
+                map[id] = item
+            }
+        }
+        return map.values.toList()
+    }
+
+    private fun commitPlacementReplacement(updated: Placement) {
+        val current = layout
+        commit(
+            current.copy(
+                revision = current.revision + 1L,
+                placements = current.placements.map { if (it.id == updated.id) updated else it },
+            ),
+        )
+    }
+
+    private fun commit(next: RoomLayout) {
+        history.push(next)
+        recomputeFits()
+        onCommit?.invoke(layout)
+    }
+
+    private fun syncSelection() {
+        if (selectedPlacementId != null && layout.placements.none { it.id == selectedPlacementId }) {
+            selectedPlacementId = null
+        }
+        if (selectedObstacleId != null && layout.obstacles.none { it.id == selectedObstacleId }) {
+            selectedObstacleId = null
+        }
+    }
+
+    private fun recomputeFits() {
+        val map = mutableMapOf<String, FitResult>()
+        for (placement in layout.placements) {
+            map[placement.id] = evaluator.evaluate(layout, placement)
+        }
+        fitResults = map
+        activeFitResult = selectedPlacementId?.let { map[it] }
+    }
+
+    private fun roomCenter(room: RoomLayout): Pair<Float, Float> {
+        if (room.corners.isEmpty()) return Pair(0f, 0f)
+        val cx = room.corners.map { it.x }.average().toFloat()
+        val cz = room.corners.map { it.z }.average().toFloat()
+        return Pair(cx, cz)
+    }
+
+    companion object {
+        fun createDefaultRectRoom(
+            widthM: Float = 4.0f,
+            lengthM: Float = 3.0f,
+            heightM: Float = 2.6f,
+            doorWidthM: Float? = 0.9f,
+            checkLengthM: Float? = null,
+            id: String = "room-1",
+            name: String = "My Room",
+        ): RoomLayout {
+            val w = widthM.coerceAtLeast(0.5f)
+            val l = lengthM.coerceAtLeast(0.5f)
+            val h = heightM.coerceAtLeast(1.5f)
+            val evidence = Evidence(Source.USER_MEASURED, Review.CONFIRMED, 0.01f)
+            val corners = listOf(
+                Corner("c0", 0f, 0f),
+                Corner("c1", w, 0f),
+                Corner("c2", w, -l),
+                Corner("c3", 0f, -l),
+            )
+            val walls = listOf(
+                Wall("w0", "c0", "c1", evidence),
+                Wall("w1", "c1", "c2", evidence),
+                Wall("w2", "c2", "c3", evidence),
+                Wall("w3", "c3", "c0", evidence),
+            )
+            val openings = if (doorWidthM != null && doorWidthM > 0f) {
+                val safeWidth = doorWidthM.coerceAtMost(w - 0.1f)
+                listOf(
+                    Opening(
+                        id = "door-1",
+                        wallId = "w0",
+                        kind = OpeningKind.DOOR,
+                        offsetM = ((w - safeWidth) * 0.5f).coerceAtLeast(0f),
+                        widthM = safeWidth,
+                        sillM = 0f,
+                        heightM = minOf(2.1f, h - 0.1f),
+                        swing = Swing(HingeSide.START, OpensInto.ROOM, 90f),
+                        evidence = evidence,
+                    ),
+                )
+            } else {
+                emptyList()
+            }
+            val scale = ScaleEvidence(
+                calibration = ReferenceLength("Width", w, evidence),
+                verification = checkLengthM?.takeIf { it > 0f }?.let { ReferenceLength("Check length", it, evidence) },
+                verificationErrorM = checkLengthM?.takeIf { it > 0f }?.let { abs(it - l) },
+            )
+            return RoomLayout(
+                schemaVersion = CURRENT_ROOM_SCHEMA_VERSION,
+                id = id,
+                name = name,
+                revision = 0L,
+                corners = corners,
+                walls = walls,
+                ceilingHeight = Measured(h, evidence),
+                openings = openings,
+                obstacles = emptyList(),
+                placements = emptyList(),
+                observedFloor = emptyList(),
+                scale = scale,
+            )
+        }
+
+        /**
+         * Loads a persisted room from [file] if valid, otherwise falls back to [createDefaultRectRoom].
+         */
+        fun loadFromFileOrDefault(file: File, storage: RoomStorage = RoomStorage()): RoomEditorState {
+            val loaded = if (file.exists()) {
+                runCatching { storage.load(file) }.getOrNull()
+            } else {
+                null
+            }
+            return RoomEditorState(
+                initialLayout = loaded ?: createDefaultRectRoom(),
+                onCommit = { updated ->
+                    runCatching { storage.save(updated, file) }
+                },
+            )
+        }
+    }
+}
