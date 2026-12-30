@@ -70,6 +70,7 @@ import io.github.sceneview.rememberModelInstance
 import io.github.sceneview.rememberModelLoader
 import io.github.sceneview.rememberScene
 import io.github.sceneview.ar.rememberARCameraStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
@@ -178,12 +179,7 @@ class ArCoordinator(private val appContext: Context) {
     private val mlDispatcher = mlExecutor.asCoroutineDispatcher()
     private var gpuDelegate: GpuDelegate? = null
 
-    val mlDepthSource = MLDepthSource(interpreterProvider = { bytes ->
-        val direct = ByteBuffer.allocateDirect(bytes.size)
-        direct.put(bytes)
-        direct.rewind()
-        createInterpreterWithGpuFallback(direct)
-    })
+    val mlDepthSource = MLDepthSource(interpreterProvider = ::createInterpreterWithGpuFallback)
 
     private fun createInterpreterWithGpuFallback(modelBuffer: ByteBuffer): Interpreter {
         val compat = runCatching { CompatibilityList() }.getOrNull()
@@ -238,7 +234,6 @@ class ArCoordinator(private val appContext: Context) {
     private var viewWidth: Int = 0
     private var viewHeight: Int = 0
     private var frameCounter = 0L
-    private var mlBusy = false
     private var depthCheckDone = false
 
     fun updateViewportSize(width: Int, height: Int) {
@@ -587,51 +582,66 @@ class ArCoordinator(private val appContext: Context) {
             vp
         }.getOrNull()
         isScanningKeyframe = true
-        mlBusy = true
         mlStatus = "Scanning room…"
 
         scope.launch(mlDispatcher) {
-            val started = System.nanoTime()
-            val rgbLandscape = CameraImageConverter.toRgb(yuv)
-            // ARCore sensor images are landscape; rotate 90 deg CW to match portrait view.
-            val (rgbPortrait, w, h) = KeyframeDepth.rotateRgb90Cw(rgbLandscape, yuv.width, yuv.height)
-            val depth = mlDepthSource.runInference(rgbPortrait, w, h)
-            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            try {
+                val started = System.nanoTime()
+                val rgbLandscape = CameraImageConverter.toRgb(yuv)
+                // ARCore sensor images are landscape; rotate 90 deg CW to match portrait view.
+                val (rgbPortrait, w, h) = KeyframeDepth.rotateRgb90Cw(rgbLandscape, yuv.width, yuv.height)
+                val depth = mlDepthSource.runInference(rgbPortrait, w, h)
+                val elapsedMs = (System.nanoTime() - started) / 1_000_000
 
-            val keyframe = depth?.let { KeyframeDepth.fromDepthMap(it, elapsedMs) }
-            val floor = keyframe?.detectFloorSurface()
-            val preview = keyframe?.let { kf ->
-                val pixels = kf.toHeatmapPixels(PREVIEW_WIDTH, PREVIEW_HEIGHT)
-                Bitmap.createBitmap(pixels, PREVIEW_WIDTH, PREVIEW_HEIGHT, Bitmap.Config.ARGB_8888).asImageBitmap()
-            }
-
-            withContext(Dispatchers.Main) {
-                if (keyframe != null) {
-                    lastKeyframe = keyframe
-                    lastFloorDetection = floor
-                    depthPreviewBitmap = preview
-                    keyframeFloorY = estimatedFloorY
-                    keyframeViewProj = capturedViewProj
-                    collisionBlocked = false
-                    val floorPct = ((floor?.floorCoverage ?: 0f) * 100f).toInt()
-                    val badCount = keyframe.disparity.count { !it.isFinite() }
-                    val badPct = (badCount * 100f / keyframe.disparity.size.coerceAtLeast(1)).toInt()
-                    mlStatus = "Scan ${elapsedMs}ms [$inferenceBackend] | floor ${floorPct}% | " +
-                        "rng=[${"%.2f".format(keyframe.p02)},${"%.2f".format(keyframe.p98)}] nan=${badPct}%"
-                } else {
-                    mlStatus = "Keyframe depth inference failed"
+                val keyframe = depth?.let { KeyframeDepth.fromDepthMap(it, elapsedMs) }
+                val floor = keyframe?.detectFloorSurface()
+                val preview = keyframe?.let { kf ->
+                    val pixels = kf.toHeatmapPixels(PREVIEW_WIDTH, PREVIEW_HEIGHT)
+                    Bitmap.createBitmap(pixels, PREVIEW_WIDTH, PREVIEW_HEIGHT, Bitmap.Config.ARGB_8888).asImageBitmap()
                 }
+
+                withContext(Dispatchers.Main) {
+                    if (keyframe != null) {
+                        lastKeyframe = keyframe
+                        lastFloorDetection = floor
+                        depthPreviewBitmap = preview
+                        keyframeFloorY = estimatedFloorY
+                        keyframeViewProj = capturedViewProj
+                        collisionBlocked = false
+                        val floorPct = ((floor?.floorCoverage ?: 0f) * 100f).toInt()
+                        val badCount = keyframe.disparity.count { !it.isFinite() }
+                        val badPct = (badCount * 100f / keyframe.disparity.size.coerceAtLeast(1)).toInt()
+                        mlStatus = "Scan ${elapsedMs}ms [$inferenceBackend] | floor ${floorPct}% | " +
+                            "rng=[${"%.2f".format(keyframe.p02)},${"%.2f".format(keyframe.p98)}] nan=${badPct}%"
+                    } else {
+                        mlStatus = "Keyframe depth inference failed"
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                reportScanFailure()
+            } catch (e: OutOfMemoryError) {
+                reportScanFailure()
+            } finally {
                 isScanningKeyframe = false
-                mlBusy = false
             }
         }
     }
 
+    private suspend fun reportScanFailure() = withContext(Dispatchers.Main) {
+        mlStatus = "Scan failed — try again"
+    }
+
     fun destroy() {
         scope.cancel()
-        mlDepthSource.close()
-        runCatching { gpuDelegate?.close() }
-        gpuDelegate = null
+        // Queue behind any running load or scan. Closing the interpreter while it runs is a native
+        // crash, and the GPU delegate must be released on the thread that created it.
+        mlExecutor.execute {
+            mlDepthSource.close()
+            runCatching { gpuDelegate?.close() }
+            gpuDelegate = null
+        }
         mlExecutor.shutdown()
         session = null
     }
