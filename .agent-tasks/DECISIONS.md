@@ -21,3 +21,9 @@
 ## 6. Fetch Before Placement for Remote Models
 - **Decision**: `ModelProvider` and `FurnitureModel` signatures are unchanged, but `assetPath` may now be a `file:` URI into the download cache. That file exists only after `ModelProvider.fetch(id)` succeeds, so a model becomes active for placement only after its fetch returns.
 - **Requires (Track A)**: `ARSceneHost.kt` must load models with `rememberModelInstance(modelLoader, fileLocation = item.model.assetPath)`. (Satisfied in `ARSceneHost.kt:590` via PR #3.)
+
+## 7. Pivot to Camera-Free 2–5 Photo Virtual Room (Supersedes #2 and #5)
+- **Decision**: Primary UX pivots from live ARCore camera placement to a *Sims*-like camera-free 3D virtual room (`SceneView { }`, not deprecated `Scene`) built from **2–5 photos** -> editable draft (`RoomProposal`) -> short review screen -> orbit/furnish. Live AR (`ar/`) is frozen as a secondary/optional mode (PR #8 parked).
+- **Cost trade-off**: Prefer false blocks / explicit `CAUTION` warnings over false fits. Derive `UNKNOWN` as the complement of `observedFloor` + height-resolved free-volume evidence.
+- **Full locked plan**: See [VIRTUAL_ROOM_PLAN.md](VIRTUAL_ROOM_PLAN.md) (3-model consensus: Gemini Helium High, Claude Opus 5.6, GPT 6.2 Astra).
+- **Note**: Decision #2 (Instant Placement) and Decision #5 (deferred multi-angle backend) are superseded by this pivot.
