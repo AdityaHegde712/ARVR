@@ -187,6 +187,172 @@ def extract_wall_segments(points: NDArray, normals: NDArray, min_support: int = 
     return segments if len({segment[2] for segment in segments}) == 2 else []
 
 
+def clean_perimeter(points: NDArray, normals: NDArray, center: NDArray,
+                    min_support: int = 30) -> list[tuple[NDArray, NDArray, int]]:
+    """Find supported outer wall lines; do not add missing sides."""
+    points, normals = np.asarray(points, float), np.asarray(normals, float)
+    center = np.asarray(center, float)
+    lengths = np.linalg.norm(normals, axis=1)
+    valid = (np.isfinite(points).all(axis=1) & np.isfinite(normals).all(axis=1)
+             & (lengths > 1e-9) & (np.abs(normals[:, 1]) <= .25 * lengths)
+             & (points[:, 1] >= .55) & (points[:, 1] <= 2.2))
+    points, normals = points[valid], normals[valid]
+    if len(points) < min_support:
+        return []
+    angles = np.mod(np.arctan2(normals[:, 2], normals[:, 0]), np.pi / 2)
+    histogram, edges = np.histogram(angles, bins=90, range=(0, np.pi / 2))
+    theta = (edges[np.argmax(histogram)] + edges[np.argmax(histogram) + 1]) / 2
+    axes = np.array([[np.cos(theta), np.sin(theta)], [-np.sin(theta), np.cos(theta)]])
+    horiz = normals[:, [0, 2]]
+    horiz /= np.maximum(np.linalg.norm(horiz, axis=1, keepdims=True), 1e-9)
+    result = []
+    for axis_index, axis in enumerate(axes):
+        keep = np.abs(horiz @ axis) >= .95
+        plane, offset = points[keep], points[keep][:, [0, 2]] @ axis
+        if len(plane) < min_support:
+            continue
+        bins = np.floor(offset / .02).astype(int)
+        ids, counts = np.unique(bins, return_counts=True)
+        peaks = ids[counts >= max(3, min_support // 8)]
+        groups = np.split(peaks, np.flatnonzero(np.diff(peaks) * .02 > .15) + 1)
+        candidates = []
+        tangent = np.array([-axis[1], axis[0]])
+        for group in groups:
+            if not len(group):
+                continue
+            selected = np.isin(bins, group)
+            subset = plane[selected]
+            if len(subset) < min_support:
+                continue
+            along = subset[:, [0, 2]] @ tangent
+            low, high = np.percentile(along, [1, 99])
+            hmin, hmax = np.percentile(subset[:, 1], [2, 98])
+            if high - low < .85 or hmax - hmin < .45:
+                continue
+            median = float(np.median(offset[selected]))
+            candidates.append((median, low, high))
+        midpoint = float(center @ axis)
+        for sign in (-1, 1):
+            side = [candidate for candidate in candidates if sign * (candidate[0] - midpoint) > .15]
+            if not side:
+                continue
+            value, low, high = max(side, key=lambda item: sign * item[0])
+            result.append((value * axis + low * tangent, value * axis + high * tangent, axis_index))
+    if len({segment[2] for segment in result}) != 2:
+        return []
+    # Intersections are accepted only near both observed segment endpoints.
+    result = [(start.copy(), end.copy(), axis) for start, end, axis in result]
+    for first in range(len(result)):
+        for second in range(first + 1, len(result)):
+            a, b, axis_a = result[first]
+            c, d, axis_b = result[second]
+            if axis_a == axis_b:
+                continue
+            direction_a, direction_b = b - a, d - c
+            matrix = np.column_stack((direction_a, -direction_b))
+            try:
+                t, _ = np.linalg.solve(matrix, c - a)
+            except np.linalg.LinAlgError:
+                continue
+            cross = a + t * direction_a
+            index_a = int(np.argmin([np.linalg.norm(cross - a), np.linalg.norm(cross - b)]))
+            index_b = int(np.argmin([np.linalg.norm(cross - c), np.linalg.norm(cross - d)]))
+            if np.linalg.norm(cross - result[first][index_a]) <= .25 and np.linalg.norm(cross - result[second][index_b]) <= .25:
+                result[first][index_a][:] = cross
+                result[second][index_b][:] = cross
+    return result
+
+
+def project_floor_tiles(views: list[tuple[NDArray, NDArray, NDArray, NDArray]],
+                        origin: tuple[float, float], shape: tuple[int, int], size: float = .1) -> NDArray:
+    """Project five tile samples into two translated views as a draft diagnostic."""
+    from scipy.ndimage import binary_erosion
+
+    rows, cols = np.indices(shape)
+    x = origin[0] + cols.ravel() * size
+    z = origin[1] + rows.ravel() * size
+    offsets = np.array([[0, 0], [size, 0], [0, size], [size, size], [size / 2, size / 2]])
+    samples = np.empty((len(x), 5, 3))
+    samples[:, :, 0] = x[:, None] + offsets[None, :, 0]
+    samples[:, :, 1] = 0
+    samples[:, :, 2] = z[:, None] + offsets[None, :, 1]
+    masks, centers = [], []
+    for pose, intrinsics, xyz, valid in views:
+        pose, intrinsics, xyz = map(lambda value: np.asarray(value, float), (pose, intrinsics, xyz))
+        valid = binary_erosion(np.asarray(valid, bool), iterations=2, border_value=0)
+        centers.append(pose[:3, 3])
+        camera = (samples - pose[:3, 3]) @ pose[:3, :3]
+        uvw = camera @ intrinsics.T
+        depth = camera[:, :, 2]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            uv = uvw[:, :, :2] / uvw[:, :, 2:3]
+        finite = np.isfinite(uv).all(axis=2) & (depth > 0)
+        uv = np.where(np.isfinite(uv), uv, -1)
+        pixel = np.rint(uv).astype(int)
+        inside = finite & (pixel[:, :, 0] >= 0) & (pixel[:, :, 0] < valid.shape[1]) & (pixel[:, :, 1] >= 0) & (pixel[:, :, 1] < valid.shape[0])
+        u = np.clip(pixel[:, :, 0], 0, valid.shape[1] - 1)
+        v = np.clip(pixel[:, :, 1], 0, valid.shape[0] - 1)
+        observed = xyz[v, u]
+        consistent = np.isfinite(observed).all(axis=2) & (np.abs(observed[:, :, 1]) <= .03)
+        consistent &= np.linalg.norm(observed[:, :, [0, 2]] - samples[:, :, [0, 2]], axis=2) <= .08
+        masks.append((inside & valid[v, u] & consistent).all(axis=1).reshape(shape))
+    if len(masks) < 2:
+        return np.zeros(shape, dtype=bool)
+    return observed_tiles(np.array(masks), np.zeros_like(masks, dtype=float), np.array(centers), baseline=.08, tolerance=.03)
+
+
+def extract_obstacles(points: NDArray, axes: NDArray, bounds: tuple[float, float, float, float],
+                      ceiling: float = 2.5) -> list[tuple[float, float, float, float, float, float]]:
+    """Group elevated points in a wall-aligned occupancy grid."""
+    from scipy.ndimage import binary_opening, generate_binary_structure, label
+
+    points, axes = np.asarray(points, float), np.asarray(axes, float)
+    uv = points[:, [0, 2]] @ axes.T
+    u0, u1, v0, v1 = bounds
+    keep = (np.isfinite(points).all(axis=1) & (points[:, 1] >= .22) & (points[:, 1] <= 1.8)
+            & (uv[:, 0] >= u0 + .12) & (uv[:, 0] <= u1 - .12)
+            & (uv[:, 1] >= v0 + .12) & (uv[:, 1] <= v1 - .12))
+    points, uv = points[keep], uv[keep]
+    if not len(points):
+        return []
+    indices = np.floor((uv - np.array([u0, v0])) / .05).astype(int)
+    shape = tuple(np.ceil((np.array([u1, v1]) - [u0, v0]) / .05).astype(int) + 1)
+    if min(shape) <= 0 or np.prod(shape) > 2_000_000:
+        raise ValueError("Invalid obstacle bounds")
+    counts = np.zeros(shape, dtype=np.int32)
+    np.add.at(counts, (indices[:, 0], indices[:, 1]), 1)
+    grid = binary_opening(counts >= 6, structure=generate_binary_structure(2, 1))
+    labels, count = label(grid)
+    boxes = []
+    for component in range(1, count + 1):
+        cells = np.argwhere(labels == component)
+        if len(cells) * .05**2 < .15:
+            continue
+        low, high = cells.min(axis=0), cells.max(axis=0)
+        fill = len(cells) / np.prod(high - low + 1)
+        groups = [cells]
+        if fill < .6:
+            axis = int(np.argmax(high - low))
+            candidates = np.arange(low[axis] + 1, high[axis])
+            if len(candidates):
+                counts = np.array([(cells[:, axis] == position).sum() for position in candidates])
+                cut = candidates[np.argmin(counts)]
+                groups = [cells[cells[:, axis] <= cut], cells[cells[:, axis] > cut]]
+        for group in groups:
+            if len(group) * .05**2 < .15:
+                continue
+            low, high = group.min(axis=0), group.max(axis=0) + 1
+            lower = np.array([u0, v0]) + low * .05 - .05
+            upper = np.array([u0, v0]) + high * .05 + .05
+            center = ((lower + upper) / 2) @ axes
+            member = (labels[indices[:, 0], indices[:, 1]] == component)
+            member &= (indices[:, 0] >= low[0]) & (indices[:, 0] < high[0]) & (indices[:, 1] >= low[1]) & (indices[:, 1] < high[1])
+            top = min(ceiling, float(np.percentile(points[member, 1], 98)) + .05)
+            boxes.append((float(center[0]), float(center[1]), float(upper[0] - lower[0]),
+                          float(upper[1] - lower[1]), top, float(np.degrees(np.arctan2(-axes[0, 1], axes[0, 0])))))
+    return boxes
+
+
 @dataclass(frozen=True)
 class ScaleResult:
     scale: float

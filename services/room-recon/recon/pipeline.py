@@ -11,8 +11,8 @@ from typing import Protocol
 import numpy as np
 from PIL import Image, ImageOps
 
-from .geometry import align_frame, extract_wall_segments, lowest_floor_plane
-from .schemas import Corner, Evidence, ReconstructionRef, RoomProposal, Wall
+from .geometry import align_frame, clean_perimeter, extract_obstacles, lowest_floor_plane, project_floor_tiles, tile_rectangles
+from .schemas import Corner, Evidence, Obstacle, ReconstructionRef, RoomProposal, Wall
 
 MODEL = "facebook/map-anything-apache"
 REVISION = "00f9c245bbcb60522d1ed7f9e9d88462c6e3f38a"
@@ -123,7 +123,9 @@ def reconstruct(photos: list[Path], metadata: dict, runner: Runner, preview: Pat
     directions = cameras[:, :3, 2]
     try:
         up = -cameras[:, :3, 1].mean(axis=0)
-        normal, offset, _ = lowest_floor_plane(points, up, centers)
+        normal, offset, inliers = lowest_floor_plane(points, up, centers)
+        metrics["camera_up_tilt_residual_deg"] = float(np.degrees(np.arccos(np.clip(normal @ (up / np.linalg.norm(up)), -1, 1))))
+        metrics["floor_fit_rms"] = float(np.sqrt(np.mean((points[inliers] @ normal + offset) ** 2)))
         basis = align_frame(normal, cameras[0, :3, 0])
         origin = -offset * normal
         aligned = (points - origin) @ basis
@@ -143,6 +145,8 @@ def reconstruct(photos: list[Path], metadata: dict, runner: Runner, preview: Pat
     reference, dirty = provenance(str(metadata.get("jobId") or uuid.uuid4()))
     proposal = RoomProposal(baseRevision=int(metadata.get("baseRevision", 0)), reconstruction=reference)
     diagnostic_segments = []
+    candidate_rectangles = []
+    views = []
     if basis is not None:
         wall_points, wall_normals = [], []
         for prediction in predictions:
@@ -151,21 +155,68 @@ def reconstruct(photos: list[Path], metadata: dict, runner: Runner, preview: Pat
             if grid.ndim != 3 or grid.shape[-1] != 3 or mask.shape != grid.shape[:2]:
                 continue
             grid = (grid - origin) @ basis
+            if "intrinsics" in prediction and "non_ambiguous_mask" in prediction:
+                camera_pose = prediction["camera_poses"][0].float().cpu().numpy()
+                camera_pose = camera_pose.copy()
+                camera_pose[:3, :3] = basis.T @ camera_pose[:3, :3]
+                camera_pose[:3, 3] = (camera_pose[:3, 3] - origin) @ basis
+                intrinsic = prediction["intrinsics"][0].float().cpu().numpy()
+                safe_mask = mask & prediction["non_ambiguous_mask"][0].cpu().numpy().astype(bool).squeeze()
+                views.append((camera_pose, intrinsic, grid, safe_mask))
             normal = np.cross(grid[1:, :-1] - grid[:-1, :-1], grid[:-1, 1:] - grid[:-1, :-1])
             valid = mask[:-1, :-1] & mask[1:, :-1] & mask[:-1, 1:]
             wall_points.append(grid[:-1, :-1][valid][::4])
             wall_normals.append(normal[valid][::4])
         if wall_points:
-            diagnostic_segments = extract_wall_segments(np.concatenate(wall_points), np.concatenate(wall_normals))
+            low, high = np.percentile(aligned[:, [0, 2]], [2, 98], axis=0)
+            diagnostic_segments = clean_perimeter(np.concatenate(wall_points), np.concatenate(wall_normals), (low + high) / 2)
+        floor = aligned[np.abs(aligned[:, 1]) <= .03]
+        if len(floor) >= 50 and len(views) >= 2:
+            low, high = np.percentile(floor[:, [0, 2]], [2, 98], axis=0)
+            low = np.floor(low / .1) * .1
+            shape = np.ceil((high - low) / .1).astype(int)
+            if np.all(shape > 0) and np.prod(shape) <= 10000:
+                tiles = project_floor_tiles(views, tuple(low), (int(shape[1]), int(shape[0])))
+                candidate_rectangles = tile_rectangles(tiles, origin=tuple(low))
     if diagnostic_segments:
         proposal.proposedCorners, proposal.proposedWalls = proposed_walls(diagnostic_segments)
+    if len(diagnostic_segments) >= 2:
+        direction = diagnostic_segments[0][1] - diagnostic_segments[0][0]
+        direction /= np.linalg.norm(direction)
+        axes = np.array([direction, [-direction[1], direction[0]]])
+        uv = aligned[:, [0, 2]] @ axes.T
+        lower, upper = np.percentile(uv, [2, 98], axis=0)
+        midpoint = (lower + upper) / 2
+        for start, end, _ in diagnostic_segments:
+            projected = np.array([start, end]) @ axes.T
+            axis = int(np.argmin(np.abs(projected[1] - projected[0])))
+            value = float(projected[:, axis].mean())
+            if value < midpoint[axis]:
+                lower[axis] = max(lower[axis], value)
+            else:
+                upper[axis] = min(upper[axis], value)
+        boxes = extract_obstacles(aligned, axes, (lower[0], upper[0], lower[1], upper[1]),
+                                  ceiling=float(metadata.get("ceilingHeight", {}).get("valueM", 2.5)))
+        evidence = Evidence(source="PHOTO_OBSERVED", review="PROPOSED", uncertaintyM=None)
+        proposal.proposedObstacles = [Obstacle(id=f"obstacle-{index}", label=f"Obstacle {index + 1}",
+                                               centerX=x, centerZ=z, yawDeg=yaw, widthM=width, depthM=depth,
+                                               bottomM=0, topM=top, evidence=evidence)
+                                      for index, (x, z, width, depth, top, yaw) in enumerate(boxes)]
     if preview:
         render_plan(preview.with_name("floorplan.png"), aligned, centers, directions,
-                    diagnostic_segments, aligned_frame=basis is not None)
+                    diagnostic_segments, aligned_frame=basis is not None,
+                    candidate_rectangles=candidate_rectangles, obstacles=proposal.proposedObstacles)
     metrics.update({"valid_points": len(points), "registration": "not verified", "floor_status": floor_status,
                     "floor_tiles_observed": 0, "observed_floor_m2": 0, "wall_count": len(proposal.proposedWalls),
                     "corner_count": len(proposal.proposedCorners), "verificationErrorM": None,
                     "diagnostic_wall_segments": len(diagnostic_segments),
+                    "missing_wall_sides": max(0, 4 - len(diagnostic_segments)),
+                    "candidate_floor_tiles": int(round(sum((x1 - x0) * (z1 - z0) for x0, z0, x1, z1 in candidate_rectangles) / .01)),
+                    "candidate_floor_m2": float(sum((x1 - x0) * (z1 - z0) for x0, z0, x1, z1 in candidate_rectangles)),
+                    "candidate_floor_status": "diagnostic only: five samples do not certify complete tiles or registration",
+                    "obstacle_count": len(proposal.proposedObstacles),
+                    "obstacles": [{"label": obstacle.label, "widthM": obstacle.widthM, "depthM": obstacle.depthM, "topM": obstacle.topM} for obstacle in proposal.proposedObstacles],
+                    "dataset_role": metadata.get("datasetRole", "unspecified"),
                     "scale_check": "unavailable: reconstructed measurement endpoints not supplied", "caution": True,
                     "code_dirty": dirty, "weight_sha256": reference.weightSha256})
     return proposal, metrics
@@ -186,7 +237,9 @@ def proposed_walls(segments: list[tuple[np.ndarray, np.ndarray, int]]) -> tuple[
 
 
 def render_plan(path: Path, points: np.ndarray, cameras: np.ndarray, directions: np.ndarray,
-                segments: list[tuple[np.ndarray, np.ndarray, int]], aligned_frame: bool) -> None:
+                segments: list[tuple[np.ndarray, np.ndarray, int]], aligned_frame: bool,
+                candidate_rectangles: list[tuple[float, float, float, float]] | None = None,
+                obstacles: list[Obstacle] | None = None) -> None:
     """Draw unverified point and wall suggestions, never certified floor coverage."""
     from PIL import ImageDraw
 
@@ -216,6 +269,23 @@ def render_plan(path: Path, points: np.ndarray, cameras: np.ndarray, directions:
                                       680 - (selected[:, 1] - lo[1]) * scale)).astype(int)
             valid = (pixels[:, 0] >= 40) & (pixels[:, 0] <= 680) & (pixels[:, 1] >= 40) & (pixels[:, 1] <= 680)
             draw.point([tuple(pixel) for pixel in pixels[valid]], fill=color)
+    for x0, z0, x1, z1 in candidate_rectangles or []:
+        draw.rectangle((int(40 + (x0 - lo[0]) * scale), int(680 - (z1 - lo[1]) * scale),
+                        int(40 + (x1 - lo[0]) * scale), int(680 - (z0 - lo[1]) * scale)), fill=(55, 205, 80))
+    if obstacles:
+        overlay = Image.new("RGBA", image.size)
+        overlay_draw = ImageDraw.Draw(overlay)
+        for obstacle in obstacles:
+            angle = np.radians(obstacle.yawDeg)
+            u = np.array([np.cos(angle), -np.sin(angle)]) * obstacle.widthM / 2
+            v = np.array([np.sin(angle), np.cos(angle)]) * obstacle.depthM / 2
+            center = np.array([obstacle.centerX, obstacle.centerZ])
+            corners = [center - u - v, center + u - v, center + u + v, center - u + v]
+            polygon = [(int(40 + (p[0] - lo[0]) * scale), int(680 - (p[1] - lo[1]) * scale)) for p in corners]
+            overlay_draw.polygon(polygon, fill=(255, 80, 35, 90), outline=(255, 115, 35, 255), width=2)
+            overlay_draw.text(polygon[0], obstacle.label, fill=(255, 220, 180, 255))
+        image = Image.alpha_composite(image.convert("RGBA"), overlay)
+        draw = ImageDraw.Draw(image)
     for start, end, _ in segments:
         a = (int(40 + (start[0] - lo[0]) * scale), int(680 - (start[1] - lo[1]) * scale))
         b = (int(40 + (end[0] - lo[0]) * scale), int(680 - (end[1] - lo[1]) * scale))
@@ -231,4 +301,5 @@ def render_plan(path: Path, points: np.ndarray, cameras: np.ndarray, directions:
             draw.line((x, z, x + int(18 * horizontal[0]), z - int(18 * horizontal[1])), fill="yellow", width=2)
     draw.text((40, 5), "DRAFT PROPOSAL (CAUTION): verify walls & scale", fill="white")
     draw.text((40, 20), "Model units unverified; green points are not certified free floor", fill="white")
+    draw.text((40, 33), "Bright green: candidate tiles; orange: proposed obstacles; blue: proposed walls", fill="white")
     image.save(path)
