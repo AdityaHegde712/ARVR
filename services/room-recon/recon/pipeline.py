@@ -12,7 +12,7 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from .geometry import align_frame, extract_wall_segments, lowest_floor_plane
-from .schemas import ReconstructionRef, RoomProposal
+from .schemas import Corner, Evidence, ReconstructionRef, RoomProposal, Wall
 
 MODEL = "facebook/map-anything-apache"
 REVISION = "00f9c245bbcb60522d1ed7f9e9d88462c6e3f38a"
@@ -140,11 +140,8 @@ def reconstruct(photos: list[Path], metadata: dict, runner: Runner, preview: Pat
         canvas = np.zeros((512, 512, 3), dtype=np.uint8)
         canvas[511 - pixels[:, 1], pixels[:, 0]] = [150, 200, 255]
         Image.fromarray(canvas).save(preview)
-        render_plan(preview.with_name("floorplan.png"), aligned, centers, directions)
     reference, dirty = provenance(str(metadata.get("jobId") or uuid.uuid4()))
     proposal = RoomProposal(baseRevision=int(metadata.get("baseRevision", 0)), reconstruction=reference)
-    # Unsupported registration and metric scale make wall coordinates unsuitable
-    # for the wire proposal, even when a point-cloud diagnostic shows planes.
     diagnostic_segments = []
     if basis is not None:
         wall_points, wall_normals = [], []
@@ -160,16 +157,37 @@ def reconstruct(photos: list[Path], metadata: dict, runner: Runner, preview: Pat
             wall_normals.append(normal[valid][::4])
         if wall_points:
             diagnostic_segments = extract_wall_segments(np.concatenate(wall_points), np.concatenate(wall_normals))
+    if diagnostic_segments:
+        proposal.proposedCorners, proposal.proposedWalls = proposed_walls(diagnostic_segments)
+    if preview:
+        render_plan(preview.with_name("floorplan.png"), aligned, centers, directions,
+                    diagnostic_segments, aligned_frame=basis is not None)
     metrics.update({"valid_points": len(points), "registration": "not verified", "floor_status": floor_status,
-                    "floor_tiles_observed": 0, "observed_floor_m2": 0, "wall_count": 0,
+                    "floor_tiles_observed": 0, "observed_floor_m2": 0, "wall_count": len(proposal.proposedWalls),
+                    "corner_count": len(proposal.proposedCorners), "verificationErrorM": None,
                     "diagnostic_wall_segments": len(diagnostic_segments),
                     "scale_check": "unavailable: reconstructed measurement endpoints not supplied", "caution": True,
                     "code_dirty": dirty, "weight_sha256": reference.weightSha256})
     return proposal, metrics
 
 
-def render_plan(path: Path, points: np.ndarray, cameras: np.ndarray, directions: np.ndarray) -> None:
-    """Display the entire unverified area as unknown; do not certify model pixels."""
+def proposed_walls(segments: list[tuple[np.ndarray, np.ndarray, int]]) -> tuple[list[Corner], list[Wall]]:
+    """Keep measured endpoints and wall IDs; angular ordering does not certify a shell."""
+    coordinates = list(dict.fromkeys(tuple(map(float, endpoint)) for start, end, _ in segments for endpoint in (start, end)))
+    midpoint = np.mean(coordinates, axis=0)
+    coordinates.sort(key=lambda point: np.arctan2(-(point[1] - midpoint[1]), point[0] - midpoint[0]))
+    corners = [Corner(id=f"corner-{index}", x=point[0], z=point[1]) for index, point in enumerate(coordinates)]
+    ids = {point: corner.id for point, corner in zip(coordinates, corners)}
+    evidence = Evidence(source="PHOTO_OBSERVED", review="PROPOSED", uncertaintyM=None)
+    walls = [Wall(id=f"wall-{index}", startCornerId=ids[tuple(map(float, start))],
+                  endCornerId=ids[tuple(map(float, end))], evidence=evidence)
+             for index, (start, end, _) in enumerate(segments)]
+    return corners, walls
+
+
+def render_plan(path: Path, points: np.ndarray, cameras: np.ndarray, directions: np.ndarray,
+                segments: list[tuple[np.ndarray, np.ndarray, int]], aligned_frame: bool) -> None:
+    """Draw unverified point and wall suggestions, never certified floor coverage."""
     from PIL import ImageDraw
 
     lo, hi = np.percentile(points[:, [0, 2]], [1, 99], axis=0)
@@ -190,6 +208,18 @@ def render_plan(path: Path, points: np.ndarray, cameras: np.ndarray, directions:
             else:
                 draw.line((40, 720 - pixel, 680, 720 - pixel), fill=(65, 65, 65))
                 draw.text((5, 715 - pixel), f"{tick:g}", fill="white")
+    if aligned_frame:
+        for mask, color in ((np.abs(points[:, 1]) <= .04, (105, 165, 120)),
+                            ((points[:, 1] >= .25) & (points[:, 1] <= 1.), (183, 102, 96))):
+            selected = points[mask][:, [0, 2]]
+            pixels = np.column_stack((40 + (selected[:, 0] - lo[0]) * scale,
+                                      680 - (selected[:, 1] - lo[1]) * scale)).astype(int)
+            valid = (pixels[:, 0] >= 40) & (pixels[:, 0] <= 680) & (pixels[:, 1] >= 40) & (pixels[:, 1] <= 680)
+            draw.point([tuple(pixel) for pixel in pixels[valid]], fill=color)
+    for start, end, _ in segments:
+        a = (int(40 + (start[0] - lo[0]) * scale), int(680 - (start[1] - lo[1]) * scale))
+        b = (int(40 + (end[0] - lo[0]) * scale), int(680 - (end[1] - lo[1]) * scale))
+        draw.line((a, b), fill=(65, 140, 255), width=3)
     for camera, direction in zip(cameras, directions):
         x = int(40 + (camera[0] - lo[0]) * scale)
         z = int(680 - (camera[2] - lo[1]) * scale)
@@ -199,5 +229,6 @@ def render_plan(path: Path, points: np.ndarray, cameras: np.ndarray, directions:
         if norm > 1e-9:
             horizontal = horizontal / norm
             draw.line((x, z, x + int(18 * horizontal[0]), z - int(18 * horizontal[1])), fill="yellow", width=2)
-    draw.text((40, 8), "UNKNOWN: scale and registration unverified", fill="white")
+    draw.text((40, 5), "DRAFT PROPOSAL (CAUTION): verify walls & scale", fill="white")
+    draw.text((40, 20), "Model units unverified; green points are not certified free floor", fill="white")
     image.save(path)
