@@ -241,6 +241,9 @@ class RoomReconClient(
         val defaultJson: Json = Json {
             ignoreUnknownKeys = true
         }
+        val strictJson: Json = Json {
+            ignoreUnknownKeys = false
+        }
     }
 }
 

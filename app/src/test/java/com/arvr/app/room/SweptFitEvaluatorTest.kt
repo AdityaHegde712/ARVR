@@ -326,6 +326,35 @@ class SweptFitEvaluatorTest {
         println("Swept fuzz: trials=2000 CLEAR=$clearCount CAUTION=$cautionCount BLOCKED=$blockedCount")
     }
 
+    @Test
+    fun `wide sofa spanning a 0_25m interior hole in observedFloor returns CAUTION`() {
+        // Outer room 4x3, observedFloor is a frame around a 0.25m x 0.25m interior hole at [1.875..2.125] x [-1.625..-1.375].
+        val tileLeft = Polygon(listOf(Corner("l0", 0f, 0f), Corner("l1", 1.875f, 0f), Corner("l2", 1.875f, -3f), Corner("l3", 0f, -3f)))
+        val tileRight = Polygon(listOf(Corner("r0", 2.125f, 0f), Corner("r1", 4f, 0f), Corner("r2", 4f, -3f), Corner("r3", 2.125f, -3f)))
+        val tileTop = Polygon(listOf(Corner("t0", 1.875f, 0f), Corner("t1", 2.125f, 0f), Corner("t2", 2.125f, -1.375f), Corner("t3", 1.875f, -1.375f)))
+        val tileBottom = Polygon(listOf(Corner("b0", 1.875f, -1.625f), Corner("b1", 2.125f, -1.625f), Corner("b2", 2.125f, -3f), Corner("b3", 1.875f, -3f)))
+
+        val roomWithHole = verifiedEmptyRoom().copy(
+            observedFloor = listOf(tileLeft, tileRight, tileTop, tileBottom),
+        )
+        val wideSofa = boxPlacement("sofa", x = 2.0f, z = -1.5f, halfX = 1.1f, halfZ = 0.5f, height = 0.85f)
+
+        val result = evaluator.evaluate(roomWithHole, wideSofa)
+        assertEquals(FitVerdict.CAUTION, result.verdict)
+        assertTrue(result.reasons.any { it.contains("hole", ignoreCase = true) })
+    }
+
+    @Test
+    fun `multi-tile observedFloor union with zero holes returns CLEAR`() {
+        val leftHalf = Polygon(listOf(Corner("l0", 0f, 0f), Corner("l1", 2f, 0f), Corner("l2", 2f, -3f), Corner("l3", 0f, -3f)))
+        val rightHalf = Polygon(listOf(Corner("r0", 2f, 0f), Corner("r1", 4f, 0f), Corner("r2", 4f, -3f), Corner("r3", 2f, -3f)))
+        val tiledRoom = verifiedEmptyRoom().copy(observedFloor = listOf(leftHalf, rightHalf))
+        val wideSofa = boxPlacement("sofa", x = 2.0f, z = -1.5f, halfX = 1.1f, halfZ = 0.5f, height = 0.85f)
+
+        val result = evaluator.evaluate(tiledRoom, wideSofa)
+        assertEquals(FitVerdict.CLEAR, result.verdict, "Expected CLEAR for seamless tiled floor, got: ${result.reasons}")
+    }
+
     private fun verifiedEmptyRoom(
         width: Float = 4f,
         depth: Float = 3f,

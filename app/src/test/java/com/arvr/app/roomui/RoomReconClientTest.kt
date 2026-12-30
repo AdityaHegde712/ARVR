@@ -101,4 +101,23 @@ class RoomReconClientTest {
         assertEquals(ReconErrorCode.PHOTOS_DO_NOT_OVERLAP, ex.errorCode)
         assertEquals(422, ex.statusCode)
     }
+
+    @Test
+    fun `strict decoder parses backend golden_proposal_v1 json with zero unknown keys`() {
+        val golden = java.io.File("../services/room-recon/tests/golden_proposal_v1.json")
+        assertTrue(golden.exists(), "Expected backend golden proposal at ${golden.absolutePath}")
+
+        val client = RoomReconClient(
+            transport = { ReconHttpResponse(200, golden.readText(Charsets.UTF_8)) },
+            json = RoomReconClient.strictJson,
+        )
+        val proposal = client.fetchResult("https://recon.local", "tok", "example-job")
+        assertEquals(3L, proposal.baseRevision)
+        assertEquals("facebook/map-anything-apache", proposal.reconstruction.modelId)
+        assertEquals(1, proposal.proposedWalls.size)
+        assertEquals(1, proposal.proposedOpenings.size)
+        assertEquals(1, proposal.proposedObstacles.size)
+        assertEquals(1, proposal.proposedObservedFloor.size)
+        assertEquals(listOf(1), proposal.rejectedPhotoIndices)
+    }
 }

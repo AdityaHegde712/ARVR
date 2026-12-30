@@ -214,22 +214,112 @@ class SweptFitEvaluator(
             return
         }
 
-        // Check start, midpoint, and end poses' 4 corners and center against the union of observedFloor polygons.
-        val samples = doubleArrayOf(0.0, 0.5, 1.0)
-        for (t in samples) {
+        val validPolys = layout.observedFloor.filter { it.vertices.size >= 3 }
+        if (validPolys.isEmpty()) {
+            cautionReasons.add("No observed floor regions recorded; floor is treated as CAUTION.")
+            return
+        }
+
+        // Sample along the motion trajectory at <= 0.05m pivot+rotation arc spacing.
+        val transDist = hypot(motion.endX - motion.startX, motion.endZ - motion.startZ)
+        val rotArc = abs(motion.yawDeltaRad) * motion.maxCornerRadiusFromPivot
+        val totalTravel = transDist + rotArc
+        val timeSteps = if (totalTravel <= EPS) {
+            0
+        } else {
+            min(MAX_OBSERVED_FLOOR_TIME_STEPS, max(1, ceil(totalTravel / OBSERVED_FLOOR_GRID_STEP_M).toInt()))
+        }
+
+        // Collect all observedFloor boundary edges once to catch any interior hole / gap
+        // even if smaller than the grid spacing.
+        val boundaryEdges = mutableListOf<EdgeCheck>()
+        for (poly in validPolys) {
+            val verts = poly.vertices
+            for (i in verts.indices) {
+                val a = verts[i]
+                val b = verts[(i + 1) % verts.size]
+                val ax = a.x.toDouble()
+                val az = a.z.toDouble()
+                val bx = b.x.toDouble()
+                val bz = b.z.toDouble()
+                val dx = bx - ax
+                val dz = bz - az
+                val len = hypot(dx, dz)
+                if (len <= EPS) continue
+                val nx = dz / len
+                val nz = -dx / len
+                boundaryEdges.add(EdgeCheck(segmentToObb(ax, az, bx, bz), ax, az, bx, bz, nx, nz))
+            }
+        }
+
+        for (step in 0..timeSteps) {
+            val t = if (timeSteps == 0) 0.0 else step.toDouble() / timeSteps.toDouble()
             val obb = motion.obbAt(t)
-            val points = obb.corners() + Pair(obb.cx, obb.cz)
-            for ((px, pz) in points) {
-                val covered = layout.observedFloor.any { poly ->
-                    poly.vertices.size >= 3 && pointInPolygon(px, pz, poly.vertices)
-                }
-                if (!covered) {
-                    cautionReasons.add("Footprint extends outside observed floor region.")
-                    return
+
+            // 1. Dense interior grid check (<= 0.05m spacing) across the entire rotated footprint.
+            if (!isObbGridCoveredByUnion(obb, validPolys)) {
+                cautionReasons.add("Unobserved floor hole / gap under swept footprint.")
+                return
+            }
+
+            // 2. Boundary edge crossing check: if any observedFloor edge cuts through the footprint,
+            //    verify both sides along the edge are still covered by the polygon union (so tiled
+            //    rectangles with shared internal seams pass, while interior holes fail!).
+            for (edge in boundaryEdges) {
+                if (!sweptObbIntersects(obb, 0.0, 0.0, edge.obb, 0.0)) continue
+                val edgeSamples = max(2, ceil((edge.obb.hx * 2.0) / OBSERVED_FLOOR_GRID_STEP_M).toInt())
+                for (k in 0..edgeSamples) {
+                    val u = k.toDouble() / edgeSamples.toDouble()
+                    val ex = edge.ax + (edge.bx - edge.ax) * u
+                    val ez = edge.az + (edge.bz - edge.az) * u
+                    if (!pointInsideObb(ex, ez, obb)) continue
+                    val probeOffset = 1e-3
+                    val plusCovered = isPointInUnion(ex + edge.nx * probeOffset, ez + edge.nz * probeOffset, validPolys)
+                    val minusCovered = isPointInUnion(ex - edge.nx * probeOffset, ez - edge.nz * probeOffset, validPolys)
+                    if (!plusCovered || !minusCovered) {
+                        cautionReasons.add("Unobserved floor hole / gap under swept footprint.")
+                        return
+                    }
                 }
             }
         }
     }
+
+    private fun isObbGridCoveredByUnion(obb: Obb2D, polys: List<Polygon>): Boolean {
+        val nx = max(1, ceil((obb.hx * 2.0) / OBSERVED_FLOOR_GRID_STEP_M).toInt())
+        val nz = max(1, ceil((obb.hz * 2.0) / OBSERVED_FLOOR_GRID_STEP_M).toInt())
+        for (ix in 0..nx) {
+            val u = -obb.hx + (2.0 * obb.hx) * (ix.toDouble() / nx.toDouble())
+            for (iz in 0..nz) {
+                val v = -obb.hz + (2.0 * obb.hz) * (iz.toDouble() / nz.toDouble())
+                val px = obb.cx + obb.ux * u + obb.vx * v
+                val pz = obb.cz + obb.uz * u + obb.vz * v
+                if (!isPointInUnion(px, pz, polys)) return false
+            }
+        }
+        return true
+    }
+
+    private fun isPointInUnion(px: Double, pz: Double, polys: List<Polygon>): Boolean =
+        polys.any { poly -> pointInPolygon(px, pz, poly.vertices) }
+
+    private fun pointInsideObb(px: Double, pz: Double, obb: Obb2D): Boolean {
+        val dx = px - obb.cx
+        val dz = pz - obb.cz
+        val u = dx * obb.ux + dz * obb.uz
+        val v = dx * obb.vx + dz * obb.vz
+        return abs(u) <= obb.hx + EPS && abs(v) <= obb.hz + EPS
+    }
+
+    private data class EdgeCheck(
+        val obb: Obb2D,
+        val ax: Double,
+        val az: Double,
+        val bx: Double,
+        val bz: Double,
+        val nx: Double,
+        val nz: Double,
+    )
 
     private fun checkDoorSwings(
         layout: RoomLayout,
@@ -678,6 +768,8 @@ class SweptFitEvaluator(
         const val MAX_BISECTION_DEPTH: Int = 20
         const val MIN_ANGULAR_DISPLACEMENT_M: Double = 0.001
         const val DOOR_HALF_THICKNESS_M: Double = 0.02
+        const val OBSERVED_FLOOR_GRID_STEP_M: Double = 0.05
+        const val MAX_OBSERVED_FLOOR_TIME_STEPS: Int = 200
         const val DELIVERY_PATH_UNCHECKED: String = "Delivery path unchecked."
         private const val EPS = 1e-9
     }

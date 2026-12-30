@@ -54,15 +54,17 @@ import com.arvr.app.room.RoomLayout
 import com.arvr.app.ui.ModelPickerSheet
 import com.arvr.app.ui.ModelPickerState
 import com.arvr.app.ui.modelThumbnails
+import com.google.android.filament.View
 import com.google.android.filament.gltfio.FilamentInstance
 import dev.romainguy.kotlin.math.Float3
 import io.github.sceneview.SceneView
-import io.github.sceneview.node.CameraNode
 import io.github.sceneview.rememberCameraManipulator
 import io.github.sceneview.rememberCameraNode
 import io.github.sceneview.rememberEngine
 import io.github.sceneview.rememberMaterialLoader
 import io.github.sceneview.rememberModelLoader
+import io.github.sceneview.rememberView
+import io.github.sceneview.utils.screenToRay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -130,6 +132,7 @@ fun RoomViewportScreen(
 
     // SceneView core state (1:1 SI metres, autoCenterContent=false, autoFitContent=false).
     val engine = rememberEngine()
+    val filamentView = rememberView(engine)
     val modelLoader = rememberModelLoader(engine)
     val materialLoader = rememberMaterialLoader(engine)
 
@@ -210,6 +213,7 @@ fun RoomViewportScreen(
         SceneView(
             modifier = Modifier.fillMaxSize(),
             engine = engine,
+            view = filamentView,
             modelLoader = modelLoader,
             materialLoader = materialLoader,
             cameraNode = cameraNode,
@@ -361,7 +365,7 @@ fun RoomViewportScreen(
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val startPos = down.position
-                        val hitOnDown = intersectFloorY0(cameraNode, startPos.x, startPos.y)
+                        val hitOnDown = intersectFloorY0(filamentView, startPos.x, startPos.y)
                         val selected = editorState.selectedPlacement
                         var mode = when {
                             hitOnDown != null && selected != null && isNearPlacement(hitOnDown, selected) ->
@@ -408,7 +412,7 @@ fun RoomViewportScreen(
                                 totalMoved = maxOf(totalMoved, hypot(dx.toDouble(), dy.toDouble()).toFloat())
 
                                 if (mode == GestureMode.DRAG_ITEM && totalMoved > 8f) {
-                                    val world = intersectFloorY0(cameraNode, p.position.x, p.position.y)
+                                    val world = intersectFloorY0(filamentView, p.position.x, p.position.y)
                                     if (world != null) {
                                         editorState.moveSelected(world.first, world.second)
                                         stateTick += 1
@@ -675,15 +679,13 @@ private fun FitVerdictPill(verdict: FitVerdict?) {
     }
 }
 
-private fun intersectFloorY0(camera: CameraNode, screenX: Float, screenY: Float): Pair<Float, Float>? {
-    val ray = camera.screenPointToRay(screenX, screenY)
-    val origin = ray.getOrigin()
-    val direction = ray.getDirection()
-    val dy = direction.y
+private fun intersectFloorY0(view: View, screenX: Float, screenY: Float): Pair<Float, Float>? {
+    val ray = view.screenToRay(screenX, screenY) ?: return null
+    val dy = ray.direction.y
     if (kotlin.math.abs(dy) < 1e-5f) return null
-    val t = -origin.y / dy
+    val t = -ray.origin.y / dy
     if (t <= 0f || !t.isFinite()) return null
-    return Pair(origin.x + direction.x * t, origin.z + direction.z * t)
+    return Pair(ray.origin.x + ray.direction.x * t, ray.origin.z + ray.direction.z * t)
 }
 
 private fun isNearPlacement(point: Pair<Float, Float>, p: Placement): Boolean {
