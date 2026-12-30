@@ -50,6 +50,7 @@ import com.arvr.app.room.Obstacle
 import com.arvr.app.room.OpeningKind
 import com.arvr.app.room.Placement
 import com.arvr.app.room.Review
+import com.arvr.app.room.RoomCutaway
 import com.arvr.app.room.RoomLayout
 import com.arvr.app.ui.ModelPickerSheet
 import com.arvr.app.ui.ModelPickerState
@@ -83,7 +84,6 @@ private val HudMuted = Color(0xFFA7B0BE)
 private val AccentBlue = Color(0xFF4F8CFF)
 
 private const val WALL_THICKNESS_M = 0.08f
-private const val CUTAWAY_HYSTERESIS_M = 0.12f
 
 @Composable
 fun RoomViewportScreen(
@@ -123,6 +123,7 @@ fun RoomViewportScreen(
     var showObstacleDialog by remember { mutableStateOf(false) }
     var editingObstacle by remember { mutableStateOf<Obstacle?>(null) }
     var showReconDialog by remember { mutableStateOf(false) }
+    var showMinimap by remember { mutableStateOf(true) }
     var pickerLoadingId by remember { mutableStateOf<String?>(null) }
     var pickerError by remember { mutableStateOf<String?>(null) }
 
@@ -225,29 +226,14 @@ fun RoomViewportScreen(
             autoFitContent = false,
             onFrame = {
                 val camPos = cameraNode.worldPosition
-                val cornerMap = layout.corners.associateBy { it.id }
-                for (wall in layout.walls) {
-                    val a = cornerMap[wall.startCornerId] ?: continue
-                    val b = cornerMap[wall.endCornerId] ?: continue
-                    val dx = b.x - a.x
-                    val dz = b.z - a.z
-                    val len = hypot(dx.toDouble(), dz.toDouble()).toFloat()
-                    if (len < 1e-4f) continue
-                    val tx = dx / len
-                    val tz = dz / len
-                    // Outward normal is (-tz, tx) since inward is (tz, -tx).
-                    val ox = -tz
-                    val oz = tx
-                    val midX = 0.5f * (a.x + b.x)
-                    val midZ = 0.5f * (a.z + b.z)
-                    val dot = (camPos.x - midX) * ox + (camPos.z - midZ) * oz
-                    val currentlyHidden = hiddenWallIds[wall.id] ?: false
-                    hiddenWallIds[wall.id] = if (currentlyHidden) {
-                        dot > -CUTAWAY_HYSTERESIS_M
-                    } else {
-                        dot > CUTAWAY_HYSTERESIS_M
-                    }
-                }
+                val nextHidden = RoomCutaway.computeHiddenWalls(
+                    layout = layout,
+                    camX = camPos.x.toDouble(),
+                    camZ = camPos.z.toDouble(),
+                    previousHidden = hiddenWallIds,
+                )
+                hiddenWallIds.clear()
+                hiddenWallIds.putAll(nextHidden)
             },
         ) {
             // Floor slab (thin box below y = 0 so top face sits cleanly at y = 0).
@@ -496,6 +482,9 @@ fun RoomViewportScreen(
                         TextButton(onClick = { showReconDialog = true }) {
                             Text("Scan", fontSize = 12.sp)
                         }
+                        TextButton(onClick = { showMinimap = !showMinimap }) {
+                            Text("Map", fontSize = 12.sp, color = if (showMinimap) AccentBlue else HudMuted)
+                        }
                         TextButton(
                             onClick = onSwitchToLiveAr,
                             modifier = Modifier.testTag("switch_to_live_ar_button"),
@@ -555,6 +544,18 @@ fun RoomViewportScreen(
                     )
                 }
             }
+        }
+
+        if (showMinimap && !showPicker) {
+            RoomMinimap(
+                layout = layout,
+                fitResults = editorState.fitResults,
+                selectedPlacementId = selectedPlacementId,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 12.dp, bottom = 76.dp),
+            )
         }
 
         // Bottom HUD bar.
