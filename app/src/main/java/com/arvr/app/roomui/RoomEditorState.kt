@@ -60,6 +60,16 @@ class RoomEditorState(
     val canUndo: Boolean get() = history.canUndo
     val canRedo: Boolean get() = history.canRedo
 
+    val proposedCount: Int
+        get() = layout.walls.count { it.evidence.review == Review.PROPOSED } +
+            layout.openings.count { it.evidence.review == Review.PROPOSED } +
+            layout.obstacles.count { it.evidence.review == Review.PROPOSED }
+
+    val confirmedCount: Int
+        get() = layout.walls.count { it.evidence.review == Review.CONFIRMED } +
+            layout.openings.count { it.evidence.review == Review.CONFIRMED } +
+            layout.obstacles.count { it.evidence.review == Review.CONFIRMED }
+
     val selectedPlacement: Placement?
         get() = selectedPlacementId?.let { id -> layout.placements.find { it.id == id } }
 
@@ -189,6 +199,45 @@ class RoomEditorState(
         val existing = layout.obstacles.find { it.id == obstacleId } ?: return
         if (existing.evidence.review == Review.CONFIRMED) return
         updateObstacle(existing.copy(evidence = existing.evidence.copy(review = Review.CONFIRMED)))
+    }
+
+    /**
+     * Flips all PROPOSED walls, openings, obstacles, and ceiling height to CONFIRMED in one undoable step.
+     */
+    fun acceptAllProposals() {
+        val current = layout
+        if (proposedCount == 0 && current.ceilingHeight.evidence.review == Review.CONFIRMED) return
+        commit(
+            current.copy(
+                revision = current.revision + 1L,
+                walls = current.walls.map { it.copy(evidence = it.evidence.copy(review = Review.CONFIRMED)) },
+                openings = current.openings.map { it.copy(evidence = it.evidence.copy(review = Review.CONFIRMED)) },
+                obstacles = current.obstacles.map { it.copy(evidence = it.evidence.copy(review = Review.CONFIRMED)) },
+                ceilingHeight = current.ceilingHeight.copy(
+                    evidence = current.ceilingHeight.evidence.copy(review = Review.CONFIRMED),
+                ),
+            ),
+        )
+    }
+
+    /**
+     * Removes all PROPOSED obstacles, openings, and walls while leaving CONFIRMED items untouched.
+     */
+    fun clearAllProposed() {
+        val current = layout
+        if (proposedCount == 0) return
+        val nextWalls = current.walls.filter { it.evidence.review == Review.CONFIRMED }
+        val nextOpenings = current.openings.filter { it.evidence.review == Review.CONFIRMED }
+        val nextObstacles = current.obstacles.filter { it.evidence.review == Review.CONFIRMED }
+        commit(
+            current.copy(
+                revision = current.revision + 1L,
+                walls = nextWalls,
+                openings = nextOpenings,
+                obstacles = nextObstacles,
+            ),
+        )
+        syncSelection()
     }
 
     fun attestFullFloorObserved(observed: Boolean) {
@@ -346,12 +395,18 @@ class RoomEditorState(
     fun mergeProposal(proposal: RoomProposal) {
         val current = layout
 
-        val nextWalls = mergeByIdPreservingConfirmed(
-            existing = current.walls,
-            proposed = proposal.proposedWalls,
-            idOf = { it.id },
-            isConfirmed = { it.evidence.review == Review.CONFIRMED },
-        )
+        val anyWallConfirmed = current.walls.any { it.evidence.review == Review.CONFIRMED }
+        val nextWalls = if (!anyWallConfirmed && proposal.proposedWalls.isNotEmpty()) {
+            // Preserve open-side rooms (e.g., 3 walls) instead of retaining stale unconfirmed walls.
+            proposal.proposedWalls
+        } else {
+            mergeByIdPreservingConfirmed(
+                existing = current.walls,
+                proposed = proposal.proposedWalls,
+                idOf = { it.id },
+                isConfirmed = { it.evidence.review == Review.CONFIRMED },
+            )
+        }
 
         val nextOpenings = mergeByIdPreservingConfirmed(
             existing = current.openings,
@@ -374,7 +429,6 @@ class RoomEditorState(
         }
 
         // Only replace corners if no wall is confirmed and proposal supplies a full outer ring.
-        val anyWallConfirmed = current.walls.any { it.evidence.review == Review.CONFIRMED }
         val nextCorners = if (!anyWallConfirmed && proposal.proposedCorners.size >= 3) {
             proposal.proposedCorners
         } else {

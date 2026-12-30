@@ -134,4 +134,82 @@ class RoomEditorStateTest {
         assertEquals(2, state.layout.obstacles.size)
         assertEquals("New Desk", state.layout.obstacles.first { it.id == "obs-2" }.label)
     }
+
+    @Test
+    fun `merging 3-wall open-side proposal preserves open side and keeps CONFIRMED obstacles`() {
+        val base = RoomEditorState.createDefaultRectRoom()
+        val unconfirmedWalls = base.walls.map { it.copy(evidence = Evidence(Source.PHOTO_OBSERVED, Review.PROPOSED, 0.1f)) }
+        val confirmedObstacle = Obstacle(
+            id = "obs-confirmed",
+            label = "Confirmed Sofa",
+            centerX = 1.5f,
+            centerZ = -1.5f,
+            yawDeg = 0f,
+            widthM = 2.0f,
+            depthM = 0.9f,
+            bottomM = 0f,
+            topM = 0.8f,
+            evidence = Evidence(Source.USER_MEASURED, Review.CONFIRMED, 0.01f),
+        )
+        val state = RoomEditorState(initialLayout = base.copy(walls = unconfirmedWalls, obstacles = listOf(confirmedObstacle)))
+
+        val threeWalls = listOf(
+            unconfirmedWalls[0],
+            unconfirmedWalls[1],
+            unconfirmedWalls[2],
+        )
+        val proposedBox = Obstacle(
+            id = "obs-proposed",
+            label = "Detected Chair",
+            centerX = 3.0f,
+            centerZ = -1.0f,
+            yawDeg = 0f,
+            widthM = 0.6f,
+            depthM = 0.6f,
+            bottomM = 0f,
+            topM = 0.8f,
+            evidence = Evidence(Source.MODEL_INFERRED, Review.PROPOSED, 0.15f),
+        )
+        state.mergeProposal(
+            RoomProposal(
+                baseRevision = state.layout.revision,
+                reconstruction = ReconstructionRef("j-open", "abc", "mapanything", "v1", "sha"),
+                proposedWalls = threeWalls,
+                proposedObstacles = listOf(proposedBox),
+            ),
+        )
+
+        assertEquals(3, state.layout.walls.size)
+        assertEquals(2, state.layout.obstacles.size)
+        assertEquals(Review.CONFIRMED, state.layout.obstacles.first { it.id == "obs-confirmed" }.evidence.review)
+        assertEquals(Review.PROPOSED, state.layout.obstacles.first { it.id == "obs-proposed" }.evidence.review)
+    }
+
+    @Test
+    fun `acceptAllProposals flips PROPOSED to CONFIRMED and undo restores PROPOSED`() {
+        val state = RoomEditorState()
+        state.addObstacle(
+            Obstacle(
+                id = "obs-p",
+                label = "Proposed Box",
+                centerX = 2.0f,
+                centerZ = -1.5f,
+                yawDeg = 0f,
+                widthM = 0.8f,
+                depthM = 0.8f,
+                bottomM = 0f,
+                topM = 0.6f,
+                evidence = Evidence(Source.PHOTO_OBSERVED, Review.PROPOSED, 0.1f),
+            ),
+        )
+        assertEquals(1, state.proposedCount)
+
+        state.acceptAllProposals()
+        assertEquals(0, state.proposedCount)
+        assertEquals(Review.CONFIRMED, state.layout.obstacles.first { it.id == "obs-p" }.evidence.review)
+
+        assertTrue(state.undo())
+        assertEquals(1, state.proposedCount)
+        assertEquals(Review.PROPOSED, state.layout.obstacles.first { it.id == "obs-p" }.evidence.review)
+    }
 }

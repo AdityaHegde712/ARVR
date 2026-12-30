@@ -268,6 +268,10 @@ fun ObstacleEditorDialog(
 @Composable
 fun ReconScanDialog(
     client: RoomReconClient = remember { RoomReconClient() },
+    proposedCount: Int = 0,
+    confirmedCount: Int = 0,
+    onAcceptAllProposals: () -> Unit = {},
+    onClearProposed: () -> Unit = {},
     onDismiss: () -> Unit,
     onAcceptProposal: (RoomProposal) -> Unit,
 ) {
@@ -277,6 +281,7 @@ fun ReconScanDialog(
     var serverUrl by remember { mutableStateOf("https://localhost:8000") }
     var bearerToken by remember { mutableStateOf("") }
     var refLengthText by remember { mutableStateOf("4.0") }
+    var pastedJson by remember { mutableStateOf("") }
     var selectedUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var statusText by remember { mutableStateOf<String?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -289,6 +294,29 @@ fun ReconScanDialog(
     ) { uris ->
         selectedUris = uris.take(5)
         errorText = if (selectedUris.size in 1 until 2) "Select at least 2 photos (2–5 total)." else null
+    }
+
+    val jsonPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                val text = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                }
+                if (text.isNullOrBlank()) {
+                    errorText = "Selected JSON file was empty."
+                    return@launch
+                }
+                val decoded = RoomReconClient.strictJson.decodeFromString(RoomProposal.serializer(), text)
+                pendingProposal = decoded
+                errorText = null
+                statusText = "Loaded proposal JSON from file."
+            } catch (e: Exception) {
+                errorText = "Invalid RoomProposal JSON: ${e.message}"
+            }
+        }
     }
 
     AlertDialog(
@@ -335,6 +363,73 @@ fun ReconScanDialog(
                         if (selectedUris.isEmpty()) "Pick 2–5 Photos"
                         else "${selectedUris.size} photo(s) selected",
                     )
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Offline Proposal Import (no server needed)",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = DialogText,
+                )
+                OutlinedButton(
+                    enabled = !isBusy,
+                    onClick = { jsonPicker.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Import Proposal .json File")
+                }
+                OutlinedTextField(
+                    value = pastedJson,
+                    onValueChange = { pastedJson = it },
+                    label = { Text("Or paste RoomProposal JSON") },
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedButton(
+                    enabled = !isBusy && pastedJson.isNotBlank(),
+                    onClick = {
+                        runCatching {
+                            RoomReconClient.strictJson.decodeFromString(RoomProposal.serializer(), pastedJson)
+                        }.onSuccess { decoded ->
+                            pendingProposal = decoded
+                            errorText = null
+                            statusText = "Parsed pasted proposal JSON."
+                        }.onFailure { e ->
+                            errorText = "Invalid RoomProposal JSON: ${e.message}"
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Parse Pasted JSON")
+                }
+                if (proposedCount > 0 || confirmedCount > 0) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Review: $proposedCount [Proposed] / $confirmedCount Confirmed",
+                        fontSize = 12.sp,
+                        color = DialogMuted,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            enabled = !isBusy && proposedCount > 0,
+                            onClick = {
+                                onAcceptAllProposals()
+                                statusText = "Accepted all [Proposed] elements."
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Accept All", fontSize = 12.sp) }
+                        OutlinedButton(
+                            enabled = !isBusy && proposedCount > 0,
+                            onClick = {
+                                onClearProposed()
+                                statusText = "Cleared [Proposed] elements."
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Clear Proposed", fontSize = 12.sp, color = DialogError) }
+                    }
                 }
                 statusText?.let { Text(it, color = Color(0xFF93C5FD), fontSize = 12.sp) }
                 errorText?.let { Text(it, color = DialogError, fontSize = 12.sp) }

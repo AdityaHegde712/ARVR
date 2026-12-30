@@ -167,6 +167,9 @@ fun RoomViewportScreen(
     val wallMat = remember(materialLoader) {
         materialLoader.createColorInstance(Color(0xFFCBD5E1), metallic = 0f, roughness = 0.95f, reflectance = 0.1f)
     }
+    val wallProposedMat = remember(materialLoader) {
+        materialLoader.createColorInstance(Color(0xFFF59E0B).copy(alpha = 0.65f), metallic = 0f, roughness = 0.9f, reflectance = 0.1f)
+    }
     val doorMat = remember(materialLoader) {
         materialLoader.createColorInstance(Color(0xFF60A5FA), metallic = 0f, roughness = 0.6f, reflectance = 0.3f)
     }
@@ -279,7 +282,7 @@ fun RoomViewportScreen(
                     size = Float3(len, wallHeight, WALL_THICKNESS_M),
                     position = Float3(midX, wallHeight * 0.5f, midZ),
                     rotation = Float3(0f, yawDeg, 0f),
-                    materialInstance = wallMat,
+                    materialInstance = if (wall.evidence.review == Review.CONFIRMED) wallMat else wallProposedMat,
                 )
             }
 
@@ -503,6 +506,41 @@ fun RoomViewportScreen(
                 }
             }
 
+            Surface(
+                color = HudBg,
+                shape = RoundedCornerShape(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${editorState.proposedCount} [Proposed] / ${editorState.confirmedCount} Confirmed · ${layout.walls.size} wall(s)",
+                        color = if (editorState.proposedCount > 0) Color(0xFFFCD34D) else HudMuted,
+                        fontSize = 11.sp,
+                    )
+                    if (editorState.proposedCount > 0) {
+                        TextButton(
+                            onClick = { editorState.acceptAllProposals(); stateTick += 1 },
+                        ) {
+                            Text("Accept All", fontSize = 11.sp, color = Color(0xFF86EFAC))
+                        }
+                    }
+                }
+            }
+
+            if (layout.observedFloor.isEmpty()) {
+                Surface(color = HudBg, shape = RoundedCornerShape(8.dp)) {
+                    Text(
+                        text = "Unobserved floor — verdict stays CAUTION until attested in Room Setup or scanned.",
+                        color = Color(0xFFFCD34D),
+                        fontSize = 11.sp,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
+                    )
+                }
+            }
+
             activeFit?.reasons?.firstOrNull()?.let { reason ->
                 Surface(color = HudBg, shape = RoundedCornerShape(8.dp)) {
                     Text(
@@ -645,6 +683,16 @@ fun RoomViewportScreen(
 
     if (showReconDialog) {
         ReconScanDialog(
+            proposedCount = editorState.proposedCount,
+            confirmedCount = editorState.confirmedCount,
+            onAcceptAllProposals = {
+                editorState.acceptAllProposals()
+                stateTick += 1
+            },
+            onClearProposed = {
+                editorState.clearAllProposed()
+                stateTick += 1
+            },
             onDismiss = { showReconDialog = false },
             onAcceptProposal = { proposal ->
                 editorState.mergeProposal(proposal)
