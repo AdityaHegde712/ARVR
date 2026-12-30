@@ -26,7 +26,7 @@ def test_aligned_proposal_walls_remain_unverified(monkeypatch, tmp_path):
     ]]
     ref = ReconstructionRef(jobId="test", codeCommit="test", modelId="test", weightRevision="test", weightSha256="test")
     monkeypatch.setattr("recon.pipeline.lowest_floor_plane", lambda *args: (np.array([0., 1., 0.]), 0., None))
-    monkeypatch.setattr("recon.pipeline.clean_perimeter", lambda *args: segments)
+    monkeypatch.setattr("recon.pipeline.clean_perimeter", lambda *args, **kwargs: segments)
     monkeypatch.setattr("recon.pipeline.provenance", lambda _: (ref, False))
     proposal, metrics = reconstruct([Path("a.jpg"), Path("b.jpg")], {}, FakeRunner(), tmp_path / "preview.png")
     assert len(proposal.proposedWalls) == 4

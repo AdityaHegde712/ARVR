@@ -11,7 +11,7 @@ from typing import Protocol
 import numpy as np
 from PIL import Image, ImageOps
 
-from .geometry import align_frame, clean_perimeter, extract_obstacles, lowest_floor_plane, project_floor_tiles, tile_rectangles
+from .geometry import align_frame, clean_perimeter, extract_obstacles, foreground_tile_veto, lowest_floor_plane, project_floor_tiles, tile_rectangles
 from .schemas import Corner, Evidence, Obstacle, ReconstructionRef, RoomProposal, Wall
 
 MODEL = "facebook/map-anything-apache"
@@ -100,24 +100,51 @@ def provenance(job_id: str) -> tuple[ReconstructionRef, bool]:
                              weightRevision=REVISION, weightSha256=digest.hexdigest()), bool(status.strip())
 
 
+def prediction_mask(prediction: dict, relaxed: bool = False) -> tuple[np.ndarray, float | None]:
+    """Select finite, valid, non-ambiguous high-confidence pixels per view."""
+    xyz = prediction["pts3d"][0].float().cpu().numpy()
+    mask = prediction["mask"][0].cpu().numpy().astype(bool).squeeze() & np.isfinite(xyz).all(axis=2)
+    if "non_ambiguous_mask" in prediction:
+        mask &= prediction["non_ambiguous_mask"][0].cpu().numpy().astype(bool).squeeze()
+    mean = None
+    if "conf" in prediction:
+        confidence = prediction["conf"][0].float().cpu().numpy().squeeze()
+        valid = mask & np.isfinite(confidence)
+        if valid.any():
+            mean = float(np.mean(confidence[valid]))
+            threshold = float(np.percentile(confidence[valid], 10 if relaxed else 25))
+            if not relaxed:
+                threshold = max(.5, threshold)
+            mask &= np.isfinite(confidence) & (confidence >= threshold)
+        else:
+            mask &= False
+    return mask, mean
+
+
 def reconstruct(photos: list[Path], metadata: dict, runner: Runner, preview: Path | None = None) -> tuple[RoomProposal, dict]:
     if not 2 <= len(photos) <= 5:
         raise ValueError("TOO_FEW_USABLE_PHOTOS")
     predictions, metrics = runner.run(photos)
     if len(predictions) != len(photos):
         raise ValueError("PHOTOS_DO_NOT_OVERLAP")
-    points = []
+    points, relaxed_points, masks, confidences = [], [], [], []
     for prediction in predictions:
         xyz = prediction["pts3d"][0].float().cpu().numpy().reshape(-1, 3)
-        mask = prediction["mask"][0].cpu().numpy().reshape(-1).astype(bool)
-        points.append(xyz[mask & np.isfinite(xyz).all(axis=1)])
+        mask, mean = prediction_mask(prediction)
+        masks.append(mask)
+        confidences.append(mean)
+        points.append(xyz[mask.reshape(-1)])
+        relaxed_mask, _ = prediction_mask(prediction, relaxed=True)
+        relaxed_points.append(xyz[relaxed_mask.reshape(-1)])
     points = np.concatenate(points)
+    relaxed_points = np.concatenate(relaxed_points)
     if not len(points):
         raise ValueError("NO_FLOOR_FOUND")
     cameras = np.array([prediction["camera_poses"][0].float().cpu().numpy() for prediction in predictions])
     floor_status = "unavailable"
     centers = cameras[:, :3, 3]
     aligned = points
+    relaxed_aligned = relaxed_points
     basis = None
     origin = None
     directions = cameras[:, :3, 2]
@@ -129,6 +156,7 @@ def reconstruct(photos: list[Path], metadata: dict, runner: Runner, preview: Pat
         basis = align_frame(normal, cameras[0, :3, 0])
         origin = -offset * normal
         aligned = (points - origin) @ basis
+        relaxed_aligned = (relaxed_points - origin) @ basis
         centers = (centers - origin) @ basis
         directions = directions @ basis
         floor_status = "candidate only; no independent gravity or floor classification"
@@ -146,30 +174,30 @@ def reconstruct(photos: list[Path], metadata: dict, runner: Runner, preview: Pat
     proposal = RoomProposal(baseRevision=int(metadata.get("baseRevision", 0)), reconstruction=reference)
     diagnostic_segments = []
     candidate_rectangles = []
+    tiles_before = 0
     views = []
     if basis is not None:
         wall_points, wall_normals = [], []
-        for prediction in predictions:
+        for prediction, mask in zip(predictions, masks):
             grid = prediction["pts3d"][0].float().cpu().numpy()
-            mask = prediction["mask"][0].cpu().numpy().astype(bool).squeeze()
             if grid.ndim != 3 or grid.shape[-1] != 3 or mask.shape != grid.shape[:2]:
                 continue
             grid = (grid - origin) @ basis
-            if "intrinsics" in prediction and "non_ambiguous_mask" in prediction:
+            if "intrinsics" in prediction:
                 camera_pose = prediction["camera_poses"][0].float().cpu().numpy()
                 camera_pose = camera_pose.copy()
                 camera_pose[:3, :3] = basis.T @ camera_pose[:3, :3]
                 camera_pose[:3, 3] = (camera_pose[:3, 3] - origin) @ basis
                 intrinsic = prediction["intrinsics"][0].float().cpu().numpy()
-                safe_mask = mask & prediction["non_ambiguous_mask"][0].cpu().numpy().astype(bool).squeeze()
-                views.append((camera_pose, intrinsic, grid, safe_mask))
+                views.append((camera_pose, intrinsic, grid, mask))
             normal = np.cross(grid[1:, :-1] - grid[:-1, :-1], grid[:-1, 1:] - grid[:-1, :-1])
             valid = mask[:-1, :-1] & mask[1:, :-1] & mask[:-1, 1:]
             wall_points.append(grid[:-1, :-1][valid][::4])
             wall_normals.append(normal[valid][::4])
         if wall_points:
             low, high = np.percentile(aligned[:, [0, 2]], [2, 98], axis=0)
-            diagnostic_segments = clean_perimeter(np.concatenate(wall_points), np.concatenate(wall_normals), (low + high) / 2)
+            floor_points = aligned[np.abs(aligned[:, 1]) <= .05]
+            diagnostic_segments = clean_perimeter(np.concatenate(wall_points), np.concatenate(wall_normals), (low + high) / 2, floor_points=floor_points)
         floor = aligned[np.abs(aligned[:, 1]) <= .03]
         if len(floor) >= 50 and len(views) >= 2:
             low, high = np.percentile(floor[:, [0, 2]], [2, 98], axis=0)
@@ -177,9 +205,12 @@ def reconstruct(photos: list[Path], metadata: dict, runner: Runner, preview: Pat
             shape = np.ceil((high - low) / .1).astype(int)
             if np.all(shape > 0) and np.prod(shape) <= 10000:
                 tiles = project_floor_tiles(views, tuple(low), (int(shape[1]), int(shape[0])))
+                tiles_before = int(tiles.sum())
+                tiles = foreground_tile_veto(tiles, tuple(low), relaxed_aligned)
                 candidate_rectangles = tile_rectangles(tiles, origin=tuple(low))
     if diagnostic_segments:
         proposal.proposedCorners, proposal.proposedWalls = proposed_walls(diagnostic_segments)
+    boxes = []
     if len(diagnostic_segments) >= 2:
         direction = diagnostic_segments[0][1] - diagnostic_segments[0][0]
         direction /= np.linalg.norm(direction)
@@ -195,13 +226,15 @@ def reconstruct(photos: list[Path], metadata: dict, runner: Runner, preview: Pat
                 lower[axis] = max(lower[axis], value)
             else:
                 upper[axis] = min(upper[axis], value)
-        boxes = extract_obstacles(aligned, axes, (lower[0], upper[0], lower[1], upper[1]),
-                                  ceiling=float(metadata.get("ceilingHeight", {}).get("valueM", 2.5)))
+        obstacle_points = np.concatenate((aligned[np.abs(aligned[:, 1]) <= .05],
+                                          relaxed_aligned[(relaxed_aligned[:, 1] >= .20) & (relaxed_aligned[:, 1] <= 1.85)]))
+        boxes = extract_obstacles(obstacle_points, axes, (lower[0], upper[0], lower[1], upper[1]),
+                                  ceiling=float(metadata.get("ceilingHeight", {}).get("valueM", 2.5)), cameras=centers)
         evidence = Evidence(source="PHOTO_OBSERVED", review="PROPOSED", uncertaintyM=None)
         proposal.proposedObstacles = [Obstacle(id=f"obstacle-{index}", label=f"Obstacle {index + 1}",
                                                centerX=x, centerZ=z, yawDeg=yaw, widthM=width, depthM=depth,
                                                bottomM=0, topM=top, evidence=evidence)
-                                      for index, (x, z, width, depth, top, yaw) in enumerate(boxes)]
+                                      for index, (x, z, width, depth, top, yaw, _fill) in enumerate(boxes)]
     if preview:
         render_plan(preview.with_name("floorplan.png"), aligned, centers, directions,
                     diagnostic_segments, aligned_frame=basis is not None,
@@ -212,10 +245,13 @@ def reconstruct(photos: list[Path], metadata: dict, runner: Runner, preview: Pat
                     "diagnostic_wall_segments": len(diagnostic_segments),
                     "missing_wall_sides": max(0, 4 - len(diagnostic_segments)),
                     "candidate_floor_tiles": int(round(sum((x1 - x0) * (z1 - z0) for x0, z0, x1, z1 in candidate_rectangles) / .01)),
+                    "candidate_floor_tiles_before_veto": tiles_before,
                     "candidate_floor_m2": float(sum((x1 - x0) * (z1 - z0) for x0, z0, x1, z1 in candidate_rectangles)),
                     "candidate_floor_status": "diagnostic only: five samples do not certify complete tiles or registration",
                     "obstacle_count": len(proposal.proposedObstacles),
-                    "obstacles": [{"label": obstacle.label, "widthM": obstacle.widthM, "depthM": obstacle.depthM, "topM": obstacle.topM} for obstacle in proposal.proposedObstacles],
+                    "obstacles": [{"label": obstacle.label, "widthM": obstacle.widthM, "depthM": obstacle.depthM, "topM": obstacle.topM, "yawDeg": obstacle.yawDeg, "fillRatio": box[6]} for obstacle, box in zip(proposal.proposedObstacles, boxes)],
+                    "wall_angles_deg": [float(np.degrees(np.arctan2((end - start)[1], (end - start)[0]))) for start, end, _ in diagnostic_segments],
+                    "mean_confidence_per_view": confidences,
                     "dataset_role": metadata.get("datasetRole", "unspecified"),
                     "scale_check": "unavailable: reconstructed measurement endpoints not supplied", "caution": True,
                     "code_dirty": dirty, "weight_sha256": reference.weightSha256})

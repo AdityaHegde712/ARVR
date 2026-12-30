@@ -80,6 +80,6 @@ def test_obstacle_opening_removes_thin_bridge():
     cells = [(x, z) for x in range(6, 16) for z in range(6, 16)]
     cells += [(x, z) for x in range(22, 32) for z in range(6, 16)]
     cells += [(x, 10) for x in range(16, 22)]
-    points = np.array([[x * .05 + .01, .3, z * .05 + .01] for x, z in cells for _ in range(6)])
+    points = np.array([[x * .05 + .01, .3, z * .05 + .01] for x, z in cells for _ in range(10)])
     boxes = extract_obstacles(points, np.eye(2), (0, 2, 0, 2))
     assert len(boxes) == 2
