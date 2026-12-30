@@ -1,0 +1,243 @@
+"""Geometry primitives for room reconstruction, using column-vector frames."""
+
+from dataclasses import dataclass
+
+import numpy as np
+from numpy.typing import NDArray
+
+
+def _unit(vector: NDArray) -> NDArray:
+    vector = np.asarray(vector, dtype=float)
+    norm = np.linalg.norm(vector)
+    if vector.shape != (3,) or not np.isfinite(norm) or norm < 1e-9:
+        raise ValueError("Expected a finite, nonzero three-dimensional vector")
+    return vector / norm
+
+
+def align_frame(up: NDArray, first_wall: NDArray) -> NDArray:
+    """Return B=[x y z], mapping room column vectors to world vectors."""
+    y = _unit(up)
+    x = _unit(np.asarray(first_wall, dtype=float) - np.dot(first_wall, y) * y)
+    z = _unit(np.cross(x, y))
+    return np.column_stack((x, y, z))
+
+
+def floor_plane(points: NDArray, up: NDArray, tolerance: float = 0.02,
+                iterations: int = 500, seed: int = 0) -> tuple[NDArray, float, NDArray]:
+    """Fit a horizontal plane, requiring upward orientation and nondegenerate support."""
+    points = np.asarray(points, dtype=float)
+    up = _unit(up)
+    if points.ndim != 2 or points.shape[1] != 3 or len(points) < 3 or tolerance <= 0:
+        raise ValueError("At least three points and a positive tolerance are required")
+    if not np.isfinite(points).all():
+        raise ValueError("Points must be finite")
+    rng = np.random.default_rng(seed)
+    best = np.zeros(len(points), dtype=bool)
+    for _ in range(iterations):
+        a, b, c = points[rng.choice(len(points), 3, replace=False)]
+        normal = np.cross(b - a, c - a)
+        if np.linalg.norm(normal) < 1e-9:
+            continue
+        normal = _unit(normal)
+        if abs(normal @ up) < 0.9:
+            continue
+        mask = np.abs((points - a) @ normal) <= tolerance
+        if mask.sum() > best.sum():
+            best = mask
+    if best.sum() < 3:
+        raise ValueError("NO_FLOOR_FOUND")
+    center = points[best].mean(axis=0)
+    _, singular, vh = np.linalg.svd(points[best] - center, full_matrices=False)
+    if singular[1] < 1e-9:
+        raise ValueError("NO_FLOOR_FOUND")
+    normal = vh[-1]
+    if normal @ up < 0:
+        normal = -normal
+    if normal @ up < 0.9:
+        raise ValueError("NO_FLOOR_FOUND")
+    offset = -float(normal @ center)
+    return normal, offset, np.abs(points @ normal + offset) <= tolerance
+
+
+def lowest_floor_plane(points: NDArray, up: NDArray, cameras: NDArray,
+                       tolerance: float = .02) -> tuple[NDArray, float, NDArray]:
+    """Find the lowest supported horizontal candidate below all camera centres."""
+    points = np.asarray(points, dtype=float)
+    cameras = np.asarray(cameras, dtype=float)
+    up = _unit(up)
+    if points.ndim != 2 or points.shape[1] != 3 or cameras.ndim != 2 or cameras.shape[1] != 3 or not len(cameras):
+        raise ValueError("Invalid points or cameras")
+    points = points[np.isfinite(points).all(axis=1)]
+    if len(points) < 50 or not np.isfinite(cameras).all():
+        raise ValueError("NO_FLOOR_FOUND")
+    rng = np.random.default_rng(0)
+    sample = points[rng.choice(len(points), min(len(points), 6000), replace=False)]
+    height = sample @ up
+    eligible = height < (cameras @ up).min() - .1
+    sample, height = sample[eligible], height[eligible]
+    if len(sample) < 50:
+        raise ValueError("NO_FLOOR_FOUND")
+    bins = np.floor(height / (2 * tolerance)).astype(int)
+    minimum = max(40, int(len(sample) * .01))
+    candidates = []
+    bin_ids, counts = np.unique(bins, return_counts=True)
+    for bin_id in bin_ids[counts >= max(10, minimum // 4)]:
+        selection = np.abs(height - (bin_id + .5) * 2 * tolerance) <= 3 * tolerance
+        subset = sample[selection]
+        if len(subset) < minimum:
+            continue
+        try:
+            normal, offset, inliers = floor_plane(subset, up, tolerance, iterations=40)
+        except ValueError:
+            continue
+        if inliers.sum() < minimum:
+            continue
+        center = subset[inliers].mean(axis=0)
+        projected = subset[inliers] - center
+        singular = np.linalg.svd(projected, compute_uv=False)
+        if singular[1] / np.sqrt(inliers.sum()) < .1:
+            continue
+        candidates.append((float(center @ up), normal, offset))
+    if not candidates:
+        raise ValueError("NO_FLOOR_FOUND")
+    _, normal, offset = min(candidates, key=lambda candidate: candidate[0])
+    return normal, offset, np.abs(points @ normal + offset) <= tolerance
+
+
+def tile_rectangles(tiles: NDArray, size: float = .1, origin: tuple[float, float] = (0., 0.)) -> list[tuple[float, float, float, float]]:
+    """Create exact row runs; unknown cells, including holes, are never bridged."""
+    tiles = np.asarray(tiles, dtype=bool)
+    if tiles.ndim != 2 or size <= 0:
+        raise ValueError("Invalid tile grid")
+    rectangles = []
+    for row, line in enumerate(tiles):
+        col = 0
+        while col < len(line):
+            if not line[col]:
+                col += 1
+                continue
+            start = col
+            while col < len(line) and line[col]:
+                col += 1
+            rectangles.append((origin[0] + start * size, origin[1] + row * size,
+                               origin[0] + col * size, origin[1] + (row + 1) * size))
+    return rectangles
+
+
+def observed_tiles(whole_tile_masks: NDArray, residuals: NDArray, camera_centers: NDArray,
+                   baseline: float = .03, tolerance: float = .02) -> NDArray:
+    """Intersect already-eroded whole-tile floor support from translated views."""
+    masks = np.asarray(whole_tile_masks, dtype=bool)
+    residuals = np.asarray(residuals, dtype=float)
+    centers = np.asarray(camera_centers, dtype=float)
+    if masks.ndim != 3 or residuals.shape != masks.shape or centers.shape != (len(masks), 3):
+        raise ValueError("Invalid view evidence")
+    if baseline <= 0 or tolerance <= 0 or not np.isfinite(centers).all():
+        raise ValueError("Invalid visibility thresholds")
+    supported = masks & np.isfinite(residuals) & (np.abs(residuals) <= tolerance)
+    result = np.zeros(masks.shape[1:], dtype=bool)
+    for first in range(len(masks)):
+        for second in range(first + 1, len(masks)):
+            if np.linalg.norm(centers[first] - centers[second]) >= baseline:
+                result |= supported[first] & supported[second]
+    return result
+
+
+def extract_wall_segments(points: NDArray, normals: NDArray, min_support: int = 30,
+                          max_gap: float = .25) -> list[tuple[NDArray, NDArray, int]]:
+    """Extract supported Manhattan-aligned segments without extending their endpoints."""
+    points, normals = np.asarray(points, float), np.asarray(normals, float)
+    if points.ndim != 2 or points.shape[1] != 3 or normals.shape != points.shape:
+        raise ValueError("Expected matching 3D points and normals")
+    lengths = np.linalg.norm(normals, axis=1)
+    valid = np.isfinite(points).all(axis=1) & np.isfinite(normals).all(axis=1) & (lengths > 1e-9)
+    valid &= (points[:, 1] >= .3) & (points[:, 1] <= 2.)
+    valid &= np.abs(normals[:, 1]) <= .25 * lengths
+    points, normals = points[valid], normals[valid]
+    if len(points) < min_support * 2:
+        return []
+    angles = np.arctan2(normals[:, 2], normals[:, 0])
+    average = np.mean(np.exp(4j * angles))
+    if abs(average) < .15:
+        return []
+    theta = np.angle(average) / 4
+    axes = (np.array([np.cos(theta), np.sin(theta)]), np.array([-np.sin(theta), np.cos(theta)]))
+    horizontal_normals = normals[:, [0, 2]]
+    horizontal_normals /= np.maximum(np.linalg.norm(horizontal_normals, axis=1, keepdims=True), 1e-9)
+    segments = []
+    for axis_index, axis in enumerate(axes):
+        selected = np.abs(horizontal_normals @ axis) >= .95
+        plane_points = points[selected][:, [0, 2]]
+        if len(plane_points) < min_support:
+            continue
+        tangent = np.array([-axis[1], axis[0]])
+        offsets = plane_points @ axis
+        bins = np.floor(offsets / .1).astype(int)
+        unique, counts = np.unique(bins, return_counts=True)
+        for bin_id in unique[counts >= min_support]:
+            subset = plane_points[bins == bin_id]
+            along = np.sort(subset @ tangent)
+            groups = np.split(along, np.flatnonzero(np.diff(along) > max_gap) + 1)
+            for group in groups:
+                if len(group) < min_support or group[-1] - group[0] < .4:
+                    continue
+                offset = float(np.median(subset @ axis))
+                segments.append((offset * axis + group[0] * tangent,
+                                 offset * axis + group[-1] * tangent, axis_index))
+    return segments if len({segment[2] for segment in segments}) == 2 else []
+
+
+@dataclass(frozen=True)
+class ScaleResult:
+    scale: float
+    relative_error: float
+    verification_errors: tuple[float, ...]
+    caution: bool
+
+
+def calibrate_scale(reconstructed: float, measured: float, reconstructed_error: float,
+                    measured_error: float, checks: list[tuple[float, float, float]]) -> ScaleResult:
+    """Calibrate once; checks contain independent (model, tape, total error) spans.
+
+    Scale remains caution: spans alone do not establish local registration bounds.
+    """
+    values = (reconstructed, measured, reconstructed_error, measured_error)
+    if not np.isfinite(values).all() or reconstructed_error < 0 or measured_error < 0:
+        raise ValueError("Invalid calibration uncertainty")
+    if reconstructed <= reconstructed_error or measured <= measured_error:
+        raise ValueError("Calibration bounds must be positive")
+    scale = measured / reconstructed
+    lower = (measured - measured_error) / (reconstructed + reconstructed_error)
+    upper = (measured + measured_error) / (reconstructed - reconstructed_error)
+    relative_error = max(1 - lower / scale, upper / scale - 1)
+    errors = []
+    for model_length, tape_length, uncertainty in checks:
+        if not np.isfinite((model_length, tape_length, uncertainty)).all() or min(model_length, tape_length) <= 0 or uncertainty < 0:
+            raise ValueError("Invalid verification span")
+        errors.append(abs(scale * model_length - tape_length) + uncertainty)
+    return ScaleResult(scale, relative_error, tuple(errors), True)
+
+
+def observed_floor() -> list:
+    """Return no certified floor until whole-tile multi-view evidence exists."""
+    return []
+
+
+def signed_area_xz(points: NDArray) -> float:
+    """Outer boundaries have negative area in stored x,z coordinates."""
+    points = np.asarray(points, dtype=float)
+    if points.ndim != 2 or points.shape[1] != 2 or len(points) < 3 or not np.isfinite(points).all():
+        raise ValueError("Expected at least three finite x,z points")
+    return float(np.sum(points[:, 0] * np.roll(points[:, 1], -1) - points[:, 1] * np.roll(points[:, 0], -1)) / 2)
+
+
+def error_bound(distance: float, scale_error: float, surface_error: float,
+                pose_error: float, radius: float, angle_rad: float,
+                catalogue_error: float, clearance: float) -> float:
+    """Add worst-case independent bounds, including rotational displacement."""
+    bounds = np.array([distance, scale_error, surface_error, pose_error, radius,
+                       angle_rad, catalogue_error, clearance], dtype=float)
+    if not np.isfinite(bounds).all() or np.any(bounds < 0):
+        raise ValueError("Error bounds must be finite and nonnegative")
+    rotation = 2 * radius * np.sin(min(angle_rad, np.pi) / 2)
+    return float(distance * scale_error + surface_error + pose_error + rotation + catalogue_error + clearance)
