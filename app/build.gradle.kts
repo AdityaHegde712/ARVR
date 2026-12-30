@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
     id("de.mannodermaus.android-junit5")
 }
 
@@ -63,6 +64,7 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.10.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
     implementation("com.google.ar:core:1.54.0")
     implementation("io.github.sceneview:arsceneview:4.30.0")
     implementation("org.tensorflow:tensorflow-lite:2.16.1")

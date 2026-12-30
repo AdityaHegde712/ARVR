@@ -1,0 +1,123 @@
+{
+  "schemaVersion": 1,
+  "id": "room-living-01",
+  "name": "Living Room",
+  "revision": 3,
+  "corners": [
+    { "id": "c0", "x": 0.0, "z": 0.0 },
+    { "id": "c1", "x": 4.0, "z": 0.0 },
+    { "id": "c2", "x": 4.0, "z": -3.0 },
+    { "id": "c3", "x": 0.0, "z": -3.0 }
+  ],
+  "walls": [
+    {
+      "id": "w0",
+      "startCornerId": "c0",
+      "endCornerId": "c1",
+      "evidence": { "source": "USER_MEASURED", "review": "CONFIRMED", "uncertaintyM": 0.01 }
+    },
+    {
+      "id": "w1",
+      "startCornerId": "c1",
+      "endCornerId": "c2",
+      "evidence": { "source": "USER_MEASURED", "review": "CONFIRMED", "uncertaintyM": 0.01 }
+    },
+    {
+      "id": "w2",
+      "startCornerId": "c2",
+      "endCornerId": "c3",
+      "evidence": { "source": "PHOTO_OBSERVED", "review": "PROPOSED", "uncertaintyM": 0.05 }
+    },
+    {
+      "id": "w3",
+      "startCornerId": "c3",
+      "endCornerId": "c0",
+      "evidence": { "source": "MODEL_INFERRED", "review": "PROPOSED", "uncertaintyM": null }
+    }
+  ],
+  "ceilingHeight": {
+    "valueM": 2.6,
+    "evidence": { "source": "USER_MEASURED", "review": "CONFIRMED", "uncertaintyM": 0.02 }
+  },
+  "openings": [
+    {
+      "id": "door-1",
+      "wallId": "w0",
+      "kind": "DOOR",
+      "offsetM": 1.0,
+      "widthM": 0.9,
+      "sillM": 0.0,
+      "heightM": 2.1,
+      "swing": {
+        "hingeSide": "START",
+        "opensInto": "ROOM",
+        "maxAngleDeg": 90.0
+      },
+      "evidence": { "source": "USER_MEASURED", "review": "CONFIRMED", "uncertaintyM": 0.01 }
+    }
+  ],
+  "obstacles": [
+    {
+      "id": "obs-bed-1",
+      "label": "Bed",
+      "centerX": 3.0,
+      "centerZ": -2.0,
+      "yawDeg": 0.0,
+      "widthM": 1.6,
+      "depthM": 2.0,
+      "bottomM": 0.0,
+      "topM": 0.6,
+      "evidence": { "source": "PHOTO_OBSERVED", "review": "PROPOSED", "uncertaintyM": 0.1 }
+    }
+  ],
+  "placements": [
+    {
+      "id": "place-sofa-1",
+      "modelId": "glam_velvet_sofa",
+      "x": 1.5,
+      "z": -1.5,
+      "elevationM": 0.0,
+      "yawDeg": 90.0,
+      "bounds": {
+        "minX": -1.114,
+        "minY": 0.0,
+        "minZ": -0.628,
+        "maxX": 1.074,
+        "maxY": 0.85,
+        "maxZ": 0.395
+      },
+      "assetSha256": "deadbeef"
+    }
+  ],
+  "observedFloor": [
+    {
+      "vertices": [
+        { "id": "of0", "x": 0.0, "z": 0.0 },
+        { "id": "of1", "x": 2.0, "z": 0.0 },
+        { "id": "of2", "x": 2.0, "z": -2.0 },
+        { "id": "of3", "x": 0.0, "z": -2.0 }
+      ]
+    }
+  ],
+  "scale": {
+    "calibration": {
+      "label": "North wall",
+      "lengthM": 4.0,
+      "evidence": { "source": "USER_MEASURED", "review": "CONFIRMED", "uncertaintyM": 0.01 }
+    },
+    "verification": {
+      "label": "East wall",
+      "lengthM": 3.0,
+      "evidence": { "source": "USER_MEASURED", "review": "CONFIRMED", "uncertaintyM": 0.01 }
+    },
+    "verificationErrorM": 0.015
+  },
+  "reconstruction": {
+    "jobId": "job-123",
+    "codeCommit": "abc1234",
+    "modelId": "map-anything-apache",
+    "weightRevision": "v1.0",
+    "weightSha256": "0123456789abcdef",
+    "containerDigest": null
+  }
+}
