@@ -1,5 +1,8 @@
 package com.arvr.app.roomui
 
+import kotlinx.serialization.descriptors.elementNames
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -12,7 +15,7 @@ class RoomReconClientTest {
         val client = RoomReconClient(
             transport = { req ->
                 capturedRequest = req
-                ReconHttpResponse(202, """{"jobId":"job-xyz","state":"QUEUED"}""")
+                ReconHttpResponse(202, """{"job_id":"job-xyz"}""")
             },
         )
 
@@ -56,7 +59,7 @@ class RoomReconClientTest {
     @Test
     fun `pollStatus fetchResult cancelJob and typed error mapping work offline`() {
         val responses = ArrayDeque<ReconHttpResponse>().apply {
-            addLast(ReconHttpResponse(200, """{"jobId":"j1","state":"RUNNING","stage":"registration"}"""))
+            addLast(ReconHttpResponse(200, """{"job_id":"j1","status":"RUNNING","stage":"registration","error":null}"""))
             addLast(
                 ReconHttpResponse(
                     200,
@@ -100,6 +103,59 @@ class RoomReconClientTest {
         }
         assertEquals(ReconErrorCode.PHOTOS_DO_NOT_OVERLAP, ex.errorCode)
         assertEquals(422, ex.statusCode)
+    }
+
+    @Test
+    fun `reads the server's typed failure`() {
+        val client = RoomReconClient(transport = {
+            ReconHttpResponse(
+                200,
+                """{"job_id":"j1","status":"FAILED","stage":"failed",
+                   "error":{"code":"NO_FLOOR_FOUND","message":"Reconstruction failed"}}""",
+            )
+        })
+        val status = client.pollStatus("https://recon.local", null, "j1")
+        assertEquals(ReconJobState.FAILED, status.state)
+        assertEquals(ReconErrorCode.NO_FLOOR_FOUND, status.errorCode)
+    }
+
+    @Test
+    fun `wire names match the committed server contract`() {
+        val spec = Json.parseToJsonElement(
+            java.io.File("../services/room-recon/openapi.json").readText(Charsets.UTF_8),
+        ).jsonObject
+        val schemas = spec.getValue("components").jsonObject.getValue("schemas").jsonObject
+        fun serverFields(name: String) =
+            schemas.getValue(name).jsonObject.getValue("properties").jsonObject.keys
+
+        assertEquals(serverFields("JobStatus"), JobStatusResponse.serializer().descriptor.elementNames.toSet())
+        assertEquals(serverFields("TypedError"), ReconJobError.serializer().descriptor.elementNames.toSet())
+        assertEquals(serverFields("Submitted"), ReconSubmitResponse.serializer().descriptor.elementNames.toSet())
+        assertEquals(serverFields("Health"), ReconHealth.serializer().descriptor.elementNames.toSet())
+        assertEquals(serverFields("GPU"), ReconGpu.serializer().descriptor.elementNames.toSet())
+        assertEquals(serverFields("QueueState"), ReconQueue.serializer().descriptor.elementNames.toSet())
+        val paths = spec.getValue("paths").jsonObject.keys
+        assertTrue(
+            paths.containsAll(
+                listOf(
+                    "/health",
+                    "/v1/reconstructions",
+                    "/v1/reconstructions/{job_id}",
+                    "/v1/reconstructions/{job_id}/result",
+                ),
+            ),
+            "Server paths: $paths",
+        )
+    }
+
+    @Test
+    fun `connection test rejects other services and wrong tokens`() {
+        val other = RoomReconClient(transport = { ReconHttpResponse(200, "<html>router login</html>") })
+        assertThrows(RoomReconException::class.java) { other.checkHealth("http://192.168.1.1:8000") }
+
+        val locked = RoomReconClient(transport = { ReconHttpResponse(401, """{"detail":"Unauthorized"}""") })
+        val ex = assertThrows(RoomReconException::class.java) { locked.checkHealth("http://192.168.1.2:8000", "bad") }
+        assertTrue(reconErrorMessage(ex, "http://192.168.1.2:8000").contains("access token"))
     }
 
     @Test

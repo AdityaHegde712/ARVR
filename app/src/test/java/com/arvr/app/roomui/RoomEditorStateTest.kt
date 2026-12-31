@@ -296,6 +296,7 @@ class RoomEditorStateTest {
         )
 
         assertEquals(newCorners, state.layout.corners)
+        assertTrue(com.arvr.app.room.RoomValidator.validate(state.layout).isValid)
         assertTrue(state.layout.observedFloor.isEmpty())
         assertEquals(null, state.layout.scale.calibration)
         assertEquals(null, state.layout.scale.verification)
@@ -329,5 +330,88 @@ class RoomEditorStateTest {
         assertEquals(Review.CONFIRMED, obs.evidence.review)
         assertEquals(null, obs.evidence.uncertaintyM)
         assertEquals(FitVerdict.CAUTION, state.fitResults[p.id]?.verdict)
+    }
+
+    private fun scannedRoom(): RoomProposal {
+        val seen = Evidence(Source.PHOTO_OBSERVED, Review.PROPOSED)
+        return RoomProposal(
+            baseRevision = 0,
+            reconstruction = ReconstructionRef("j-first", "abc", "mapanything", "v1", "sha"),
+            proposedCorners = listOf(
+                com.arvr.app.room.Corner("corner-0", 0f, 0f),
+                com.arvr.app.room.Corner("corner-1", 6f, 0f),
+                com.arvr.app.room.Corner("corner-2", 6f, -5f),
+                com.arvr.app.room.Corner("corner-3", 0f, -5f),
+            ),
+            proposedWalls = (0..2).map { com.arvr.app.room.Wall("wall-$it", "corner-$it", "corner-${it + 1}", seen) },
+        )
+    }
+
+    @Test
+    fun `first scan replaces the placeholder room and survives reopening the app`(
+        @org.junit.jupiter.api.io.TempDir folder: java.io.File,
+    ) {
+        val file = java.io.File(folder, "room.json")
+        RoomEditorState.loadFromFileOrDefault(file).mergeProposal(scannedRoom())
+
+        val reopened = RoomEditorState.loadFromFileOrDefault(file).layout
+        assertEquals(listOf("wall-0", "wall-1", "wall-2"), reopened.walls.map { it.id })
+        assertEquals(6f, reopened.corners.maxOf { it.x })
+        assertTrue(reopened.openings.isEmpty())
+    }
+
+    @Test
+    fun `a scan leaves a measured room's walls and door unchanged`(
+        @org.junit.jupiter.api.io.TempDir folder: java.io.File,
+    ) {
+        val file = java.io.File(folder, "room.json")
+        val state = RoomEditorState.loadFromFileOrDefault(file)
+        state.updateRoomDimensions(widthM = 5f, lengthM = 4f, heightM = 2.6f, doorWidthM = 0.9f)
+        val measured = state.layout
+        state.mergeProposal(scannedRoom())
+
+        val reopened = RoomEditorState.loadFromFileOrDefault(file).layout
+        assertEquals(measured.walls, reopened.walls)
+        assertEquals(measured.corners, reopened.corners)
+        assertEquals(measured.openings, reopened.openings)
+    }
+
+    @Test
+    fun `a second scan that sees one wall keeps the first scan's shell but refreshes its furniture`(
+        @org.junit.jupiter.api.io.TempDir folder: java.io.File,
+    ) {
+        fun box(id: String) = Obstacle(
+            id = id, label = id, centerX = 2f, centerZ = -2f, yawDeg = 0f, widthM = 0.5f, depthM = 0.5f,
+            bottomM = 0f, topM = 0.5f, evidence = Evidence(Source.PHOTO_OBSERVED, Review.PROPOSED),
+        )
+        val file = java.io.File(folder, "room.json")
+        val state = RoomEditorState.loadFromFileOrDefault(file)
+        val first = scannedRoom()
+        assertTrue(state.mergeProposal(first.copy(proposedObstacles = listOf(box("obstacle-0"), box("obstacle-1")))))
+        // The server numbers corners and walls from zero in every scan.
+        assertTrue(
+            state.mergeProposal(
+                first.copy(
+                    proposedCorners = first.proposedCorners.take(2).map { it.copy(x = it.x + 1f) },
+                    proposedWalls = first.proposedWalls.take(1),
+                    proposedObstacles = listOf(box("obstacle-0")),
+                ),
+            ),
+        )
+
+        val reopened = RoomEditorState.loadFromFileOrDefault(file).layout
+        assertEquals(first.proposedCorners, reopened.corners)
+        assertEquals(first.proposedWalls, reopened.walls)
+        assertEquals(listOf("obstacle-0"), reopened.obstacles.map { it.id })
+    }
+
+    @Test
+    fun `an unusable draft is refused and the current room is kept`() {
+        val state = RoomEditorState(initialLayout = RoomEditorState.createPlaceholderRoom())
+        val before = state.layout
+        val c = scannedRoom().proposedCorners
+        val crossed = scannedRoom().copy(proposedCorners = listOf(c[0], c[2], c[1], c[3]))
+        assertEquals(false, state.mergeProposal(crossed))
+        assertEquals(before, state.layout)
     }
 }
