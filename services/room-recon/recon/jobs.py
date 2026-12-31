@@ -1,6 +1,7 @@
 """Single-process SQLite queue with one cancellable inference subprocess."""
 
 import json
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -11,6 +12,7 @@ import uuid
 from pathlib import Path
 
 from .pipeline import sanitize_image
+from .schemas import QueueState
 
 
 class QueueFull(Exception):
@@ -24,6 +26,7 @@ class JobStore:
         self.db = sqlite3.connect(root / "jobs.sqlite3", check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.lock = threading.RLock()
+        self.submit_lock = threading.Lock()
         self.process = None
         self.active = None
         with self.db:
@@ -45,6 +48,8 @@ class JobStore:
                 self.db.execute("UPDATE jobs SET status='EXPIRED', stage='expired' WHERE id=?", (row["id"],))
 
     def get(self, job_id):
+        if not re.fullmatch("[0-9a-f]{32}", job_id):
+            return None
         self.cleanup()
         with self.lock:
             row = self.db.execute("SELECT id, status, stage, error FROM jobs WHERE id=?", (job_id,)).fetchone()
@@ -52,13 +57,21 @@ class JobStore:
                 return None
             return {"job_id": row["id"], "status": row["status"], "stage": row["stage"], "error": json.loads(row["error"]) if row["error"] else None}
 
-    def create(self, key, photos, metadata):
+    def queue_state(self):
         with self.lock:
-            existing = self.db.execute("SELECT id FROM jobs WHERE idem=?", (key,)).fetchone()
-            if existing:
-                return existing["id"]
-            if self.db.execute("SELECT count(*) FROM jobs WHERE status='QUEUED'").fetchone()[0] >= 1:
-                raise QueueFull()
+            counts = dict(self.db.execute("SELECT status, count(*) FROM jobs WHERE status IN ('RUNNING','QUEUED') GROUP BY status"))
+            queued = counts.get("QUEUED", 0)
+            return QueueState(running=counts.get("RUNNING", 0), queued=queued, accepting=queued == 0)
+
+    def create(self, key, photos, metadata):
+        # Serialize admissions without holding the database lock during image decoding.
+        with self.submit_lock:
+            with self.lock:
+                existing = self.db.execute("SELECT id FROM jobs WHERE idem=?", (key,)).fetchone()
+                if existing:
+                    return existing["id"]
+                if not self.queue_state().accepting:
+                    raise QueueFull()
             job_id = uuid.uuid4().hex
             folder = self.root / job_id
             folder.mkdir()
@@ -66,12 +79,13 @@ class JobStore:
                 for index, data in enumerate(photos):
                     sanitize_image(data, folder / f"{index}.jpg")
                 (folder / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8", newline="\n")
-                with self.db:
+                with self.lock, self.db:
                     self.db.execute("INSERT INTO jobs VALUES (?, ?, 'QUEUED', 'queued', NULL, ?)", (job_id, key, time.time()))
             except Exception:
                 shutil.rmtree(folder, ignore_errors=True)
                 raise
-            self._start_next()
+            with self.lock:
+                self._start_next()
             return job_id
 
     def _start_next(self):
@@ -115,6 +129,8 @@ class JobStore:
             self._start_next()
 
     def delete(self, job_id):
+        if not re.fullmatch("[0-9a-f]{32}", job_id):
+            return
         with self.lock:
             row = self.db.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
             if row and self.active == job_id and self.process:

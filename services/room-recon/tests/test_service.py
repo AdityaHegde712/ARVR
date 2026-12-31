@@ -69,11 +69,13 @@ def test_auth_idempotency_and_cancellation(tmp_path, monkeypatch):
 
 def test_queue_capacity(tmp_path, monkeypatch):
     monkeypatch.setattr("recon.jobs.subprocess.Popen", FakeProcess)
+    monkeypatch.setattr("recon.app.gpu_info", lambda _: {"available": False})
     client = TestClient(create_app(tmp_path))
     files = [("photos", (f"{i}.jpg", image_bytes(), "image/jpeg")) for i in range(2)]
     for index, expected in enumerate((202, 202, 429)):
         response = client.post("/v1/reconstructions", files=files, data={"metadata": "{}"}, headers={"Idempotency-Key": str(index)})
         assert response.status_code == expected
+        assert client.get("/health").json()["queue"] == {"running": 1, "queued": int(index > 0), "accepting": index == 0}
     client.delete("/v1/reconstructions/" + client.post("/v1/reconstructions", files=files, data={"metadata": "{}"}, headers={"Idempotency-Key": "0"}).json()["job_id"])
 
 
