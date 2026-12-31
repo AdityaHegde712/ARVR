@@ -49,6 +49,7 @@ import com.arvr.app.model.GlbDiskCache
 import com.arvr.app.model.LocalAssetModelProvider
 import com.arvr.app.model.RemoteMarketplaceModelProvider
 import com.arvr.app.model.modelCredits
+import com.arvr.app.roomui.RoomHomePlaceholder
 import com.arvr.app.ui.CrosshairOverlay
 import com.arvr.app.ui.DepthToggle
 import com.arvr.app.ui.ErrorOverlay
@@ -76,8 +77,35 @@ class MainActivity : ComponentActivity() {
 private const val ARCORE_UNAVAILABLE_MESSAGE =
     "ARCore is not available on this device. Please update from the Play Store."
 
+private enum class AppMode {
+    ROOM,
+    LIVE_AR,
+}
+
 @Composable
 fun ArvrApp() {
+    var mode by remember { mutableStateOf(AppMode.ROOM) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("main_activity_root"),
+    ) {
+        when (mode) {
+            AppMode.ROOM -> {
+                RoomHomePlaceholder(
+                    onSwitchToLiveAr = { mode = AppMode.LIVE_AR },
+                )
+            }
+            AppMode.LIVE_AR -> {
+                LiveArGate(onSwitchToRoomMode = { mode = AppMode.ROOM })
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveArGate(onSwitchToRoomMode: () -> Unit) {
     val context = LocalContext.current
 
     // ── Camera permission (state machine per TEST_SPEC §3) ──────────────────
@@ -108,11 +136,7 @@ fun ArvrApp() {
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("main_activity_root"),
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
         when {
             permissionState is PermissionState.Granted -> {
                 when (availability) {
@@ -142,6 +166,17 @@ fun ArvrApp() {
                 }
                 StatusMessage("Camera permission required for AR")
             }
+        }
+
+        TextButton(
+            onClick = onSwitchToRoomMode,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(8.dp)
+                .testTag("switch_to_room_mode_button"),
+        ) {
+            Text("Room Mode", color = Color.White)
         }
     }
 }

@@ -1,0 +1,50 @@
+package com.arvr.app.room
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.io.File
+
+class RoomSchemaTest {
+    @Test
+    fun `round trips RoomLayout losslessly with kotlinx serialization`() {
+        val original = RoomFixtures.validRectangularRoom()
+        val encoded = RoomStorage.defaultJson.encodeToString(RoomLayout.serializer(), original)
+        val decoded = RoomStorage.defaultJson.decodeFromString(RoomLayout.serializer(), encoded)
+
+        assertEquals(original, decoded)
+    }
+
+    @Test
+    fun `decodes golden v1 json fixture accurately and passes validation`() {
+        val goldenFile = File("src/test/java/com/arvr/app/room/golden_room_v1.json")
+        assertTrue(goldenFile.exists(), "Golden fixture missing at ${goldenFile.absolutePath}")
+
+        val decoded = RoomStorage.defaultJson.decodeFromString(
+            RoomLayout.serializer(),
+            goldenFile.readText(Charsets.UTF_8),
+        )
+
+        assertEquals(RoomFixtures.validRectangularRoom(), decoded)
+        assertTrue(RoomValidator.validate(decoded).isValid)
+    }
+
+    @Test
+    fun `round trips RoomProposal with optional fields`() {
+        val proposal = RoomProposal(
+            baseRevision = 3L,
+            reconstruction = ReconstructionRef(
+                jobId = "job-456",
+                codeCommit = "def5678",
+                modelId = "map-anything-apache",
+                weightRevision = "v1.0",
+                weightSha256 = "fedcba9876543210",
+            ),
+            rejectedPhotoIndices = listOf(2),
+        )
+        val encoded = RoomStorage.defaultJson.encodeToString(RoomProposal.serializer(), proposal)
+        val decoded = RoomStorage.defaultJson.decodeFromString(RoomProposal.serializer(), encoded)
+
+        assertEquals(proposal, decoded)
+    }
+}

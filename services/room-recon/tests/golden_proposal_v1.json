@@ -1,0 +1,18 @@
+{
+  "baseRevision": 3,
+  "reconstruction": {
+    "jobId": "example-job",
+    "codeCommit": "0123456789abcdef0123456789abcdef01234567",
+    "modelId": "facebook/map-anything-apache",
+    "weightRevision": "00f9c245bbcb60522d1ed7f9e9d88462c6e3f38a",
+    "weightSha256": "fa06c0fdccefc5048e072c85935d5789b1e36b307f3859033c17f9dcb9fd5201",
+    "containerDigest": null
+  },
+  "proposedCorners": [{"id": "c1", "x": 0.0, "z": 0.0}, {"id": "c2", "x": 2.0, "z": 0.0}],
+  "proposedWalls": [{"id": "w1", "startCornerId": "c1", "endCornerId": "c2", "evidence": {"source": "PHOTO_OBSERVED", "review": "PROPOSED", "uncertaintyM": null}}],
+  "ceilingHeight": {"valueM": 2.5, "evidence": {"source": "USER_MEASURED", "review": "CONFIRMED", "uncertaintyM": 0.1}},
+  "proposedOpenings": [{"id": "door", "wallId": "w1", "kind": "DOOR", "offsetM": 0.2, "widthM": 0.8, "sillM": 0.0, "heightM": 2.0, "swing": {"hingeSide": "START", "opensInto": "ROOM", "maxAngleDeg": 90.0}, "evidence": {"source": "PHOTO_OBSERVED", "review": "PROPOSED", "uncertaintyM": 0.1}}],
+  "proposedObstacles": [{"id": "bed", "label": "Bed", "centerX": 1.0, "centerZ": -1.0, "yawDeg": 0.0, "widthM": 1.0, "depthM": 2.0, "bottomM": 0.0, "topM": 0.5, "evidence": {"source": "MODEL_INFERRED", "review": "PROPOSED", "uncertaintyM": null}}],
+  "proposedObservedFloor": [{"vertices": [{"id": "p1", "x": 0.0, "z": 0.0}, {"id": "p2", "x": 0.1, "z": 0.0}, {"id": "p3", "x": 0.1, "z": -0.1}, {"id": "p4", "x": 0.0, "z": -0.1}]}],
+  "rejectedPhotoIndices": [1]
+}

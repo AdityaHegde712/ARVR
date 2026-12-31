@@ -10,7 +10,9 @@
 
 ---
 
-## 1. Architecture Overview (v1 — Lead Draft)
+## 1. Architecture Overview (Superseded v1 Draft — See §2, §3 & Final Locked Plan)
+
+> *Historical draft kept for traceability. Superseded by Round 2 (§2), Round 3 (§3), and Final Locked Plan below (e.g., use 2–5 photos, `SceneView { }`, `observedFloor`, `0.10 m` 2D tiles, and `RoomProposal`).*
 
 ### 1.1 Reuse vs. Replace
 - **Keep (~80% of repo):**
@@ -442,18 +444,16 @@ Lock §§3.1–3.6 as additional edits. Invalidate dependent certificates after 
 - **Track A (Owner / `gh-worker`):** `room/` (pure Kotlin schema, geometry, swept SAT, persistence), `services/room-recon/` (FastAPI async GPU job + SQLite queue + OpenAPI + privacy/EXIF-strip/Tailscale HTTPS), `MainActivity`/manifest/Gradle (small announced PRs). `ar/` frozen after PR #8 except crash fixes.
 - **Track B (Mir):** `model/` (including `GlbBounds` with full scene-graph transforms & min/max), `roomui/` (viewport, wizard, review UI, hatched uncertainty styling, `CLEAR`/`CAUTION`/`BLOCKED` HUD).
 
-**Execution Order (Gated):**
-1. **Resolve PR #8** (phone test -> merge or park).
-2. **Parallel immediately (zero app conflict):** Run RTX 5060 **VRAM + latency benchmark** on `data/my_room/` (2 and 3 photos) for **MapAnything (Apache-2.0)** first, **VGGT-1B-Commercial** second, **MASt3R** benchmark-only. Verify exact checkpoint licence files before pinning.
-3. **Spike S0 (hard phone gate):** 4 cutaway walls, 1 opening, 10 models, orbit/drag/rotate/background/resume (0 accidental orbits in 20 drags, 0 leaked engines in 10 switches, p95 < 33 ms).
-4. **PR-A0 (shell):** Room mode above AR/camera gates, manifest optional ARCore, `kotlinx.serialization` plugin.
-5. **PR-A1 (contract):** Frozen `RoomLayout` schema, validation, golden JSON fixtures, `FitEvaluator` interface with conservative `CAUTION` fake. **Publish contract into `.agent-tasks/DECISIONS.md`** (superseding sections 2 & 5) so Mir sees it in Git.
-6. **Parallel build:** Track B builds `GlbBounds` + `roomui/` against `FitEvaluator` fake; Track A builds exact swept SAT + visibility certifier + `services/room-recon/` A1 (floor/walls/observedFloor/scale).
-7. **Pilot gate (§3.6):** Tape-surveyed held-out rooms for 2, 3, 4, and 5 retained photos separately. Target: **0 observed false fits on `CLEAR`**, <=10% hard `BLOCKED` on safe placements, minimum `CLEAR` yield 20%/30%/40%/50%. Start **A2 (auto obstacle boxes)** only after A1 passes.
+**Execution Order (Gated — Updated Post Mir Review & RTX 5060 Proof):**
+1. **PR #8 parked** (per `DECISIONS.md` #7; interpreter-shutdown fix retained if live AR restarts).
+2. **MapAnything `bf16` RTX 5060 benchmark — DONE:** 2/3/4/5 photos all fit in **`<= 3.36 GiB` reserved VRAM** (`0.44–2.01 s` warm).
+3. **Separate gates (per Mir's review):**
+   - **Draft quality gate (A1 + A2 `PROPOSED`):** Clean perimeter walls, `0.10 m` 2D `observedFloor` tiles (NOT `6.25M` `20 mm` 3D voxels), and editable `PROPOSED` `ObstacleBox`es capped at `CAUTION`.
+   - **Manual fit gate:** Hand-measured room with confirmed walls/obstacles + independent scale verification.
+   - **Statistical `CLEAR` release gate:** Requires fresh held-out tape-surveyed rooms (`room_2` is now dev data after inspection).
+4. **Live AR deferral & restart condition:** `ar/` stays frozen while camera-free 2–5 photo planning stabilizes. Restart live AR (including live obstacle checks & saved-room relocalization) only after the virtual-room MVP passes owner hardware review.
+5. **Spike S0 (phone check):** 4 cutaway walls, 1 opening, 10 models, orbit/drag/rotate/background/resume (`p95 < 33 ms`, 0 leaked engines).
 
 ### 3. Explicit Non-Goals (Deferred / Cut)
-- **Deferred:** Textured `room_scan.glb` display, L-room UI editing, multi-room, `WorkManager`, cloud GPU, category-shaped proxy meshes, AR ruler import, AI chat planner.
+- **Deferred:** Textured `room_scan.glb` display, L-room UI editing, multi-room, `WorkManager`, cloud GPU, category-shaped proxy meshes, AR ruler import, AI chat planner, live AR obstacle/relocalization mode (restart condition above).
 - **Cut:** IFC export/import, generated Kotlin OpenAPI client, accounts/sync, physics engine, generative fill for unseen areas, pinch-to-resize in room mode.
-
-### 4. Immediate Verification Note
-- This file is currently gitignored under `.agent-tasks/*`. Before Mir starts Track B work against it, either publish the locked contract into `.agent-tasks/DECISIONS.md` or add `!.agent-tasks/VIRTUAL_ROOM_PLAN.md` to `.gitignore` with owner approval.

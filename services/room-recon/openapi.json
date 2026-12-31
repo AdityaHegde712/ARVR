@@ -1,0 +1,785 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Room Reconstruction",
+    "version": "1.0"
+  },
+  "paths": {
+    "/v1/reconstructions": {
+      "post": {
+        "summary": "Submit",
+        "operationId": "submit_v1_reconstructions_post",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Idempotency-Key"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_submit_v1_reconstructions_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/reconstructions/{job_id}": {
+      "get": {
+        "summary": "Status",
+        "operationId": "status_v1_reconstructions__job_id__get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete",
+        "operationId": "delete_v1_reconstructions__job_id__delete",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/reconstructions/{job_id}/result": {
+      "get": {
+        "summary": "Result",
+        "operationId": "result_v1_reconstructions__job_id__result_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoomProposal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Body_submit_v1_reconstructions_post": {
+        "properties": {
+          "photos": {
+            "items": {
+              "type": "string",
+              "format": "binary",
+              "contentMediaType": "application/octet-stream"
+            },
+            "type": "array",
+            "title": "Photos"
+          },
+          "metadata": {
+            "type": "string",
+            "title": "Metadata"
+          }
+        },
+        "type": "object",
+        "required": [
+          "photos",
+          "metadata"
+        ],
+        "title": "Body_submit_v1_reconstructions_post"
+      },
+      "Corner": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "x": {
+            "type": "number",
+            "title": "X"
+          },
+          "z": {
+            "type": "number",
+            "title": "Z"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "x",
+          "z"
+        ],
+        "title": "Corner"
+      },
+      "ErrorCode": {
+        "type": "string",
+        "enum": [
+          "TOO_FEW_USABLE_PHOTOS",
+          "PHOTOS_DO_NOT_OVERLAP",
+          "NO_FLOOR_FOUND",
+          "GPU_OUT_OF_MEMORY",
+          "INTERNAL"
+        ],
+        "title": "ErrorCode"
+      },
+      "Evidence": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "USER_MEASURED",
+              "PHOTO_OBSERVED",
+              "MODEL_INFERRED"
+            ],
+            "title": "Source"
+          },
+          "review": {
+            "type": "string",
+            "enum": [
+              "PROPOSED",
+              "CONFIRMED"
+            ],
+            "title": "Review"
+          },
+          "uncertaintyM": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uncertaintym"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "review"
+        ],
+        "title": "Evidence"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "JobStatus": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "SUCCEEDED",
+              "FAILED",
+              "CANCELLED",
+              "EXPIRED"
+            ],
+            "title": "Status"
+          },
+          "stage": {
+            "type": "string",
+            "title": "Stage"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TypedError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "job_id",
+          "status",
+          "stage"
+        ],
+        "title": "JobStatus"
+      },
+      "Measured": {
+        "properties": {
+          "valueM": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Valuem"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/Evidence"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "valueM",
+          "evidence"
+        ],
+        "title": "Measured"
+      },
+      "Obstacle": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "centerX": {
+            "type": "number",
+            "title": "Centerx"
+          },
+          "centerZ": {
+            "type": "number",
+            "title": "Centerz"
+          },
+          "yawDeg": {
+            "type": "number",
+            "title": "Yawdeg"
+          },
+          "widthM": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Widthm"
+          },
+          "depthM": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Depthm"
+          },
+          "bottomM": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Bottomm"
+          },
+          "topM": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Topm"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/Evidence"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "centerX",
+          "centerZ",
+          "yawDeg",
+          "widthM",
+          "depthM",
+          "bottomM",
+          "topM",
+          "evidence"
+        ],
+        "title": "Obstacle"
+      },
+      "Opening": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "wallId": {
+            "type": "string",
+            "title": "Wallid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "DOOR",
+              "WINDOW",
+              "PASSAGE"
+            ],
+            "title": "Kind"
+          },
+          "offsetM": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Offsetm"
+          },
+          "widthM": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Widthm"
+          },
+          "sillM": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Sillm"
+          },
+          "heightM": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Heightm"
+          },
+          "swing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Swing"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/Evidence"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "wallId",
+          "kind",
+          "offsetM",
+          "widthM",
+          "sillM",
+          "heightM",
+          "evidence"
+        ],
+        "title": "Opening"
+      },
+      "Polygon": {
+        "properties": {
+          "vertices": {
+            "items": {
+              "$ref": "#/components/schemas/Corner"
+            },
+            "type": "array",
+            "title": "Vertices"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "vertices"
+        ],
+        "title": "Polygon"
+      },
+      "ReconstructionRef": {
+        "properties": {
+          "jobId": {
+            "type": "string",
+            "title": "Jobid"
+          },
+          "codeCommit": {
+            "type": "string",
+            "title": "Codecommit"
+          },
+          "modelId": {
+            "type": "string",
+            "title": "Modelid"
+          },
+          "weightRevision": {
+            "type": "string",
+            "title": "Weightrevision"
+          },
+          "weightSha256": {
+            "type": "string",
+            "title": "Weightsha256"
+          },
+          "containerDigest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Containerdigest"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "jobId",
+          "codeCommit",
+          "modelId",
+          "weightRevision",
+          "weightSha256"
+        ],
+        "title": "ReconstructionRef"
+      },
+      "RoomProposal": {
+        "properties": {
+          "baseRevision": {
+            "type": "integer",
+            "title": "Baserevision"
+          },
+          "reconstruction": {
+            "$ref": "#/components/schemas/ReconstructionRef"
+          },
+          "proposedCorners": {
+            "items": {
+              "$ref": "#/components/schemas/Corner"
+            },
+            "type": "array",
+            "title": "Proposedcorners"
+          },
+          "proposedWalls": {
+            "items": {
+              "$ref": "#/components/schemas/Wall"
+            },
+            "type": "array",
+            "title": "Proposedwalls"
+          },
+          "ceilingHeight": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Measured"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "proposedOpenings": {
+            "items": {
+              "$ref": "#/components/schemas/Opening"
+            },
+            "type": "array",
+            "title": "Proposedopenings"
+          },
+          "proposedObstacles": {
+            "items": {
+              "$ref": "#/components/schemas/Obstacle"
+            },
+            "type": "array",
+            "title": "Proposedobstacles"
+          },
+          "proposedObservedFloor": {
+            "items": {
+              "$ref": "#/components/schemas/Polygon"
+            },
+            "type": "array",
+            "title": "Proposedobservedfloor"
+          },
+          "rejectedPhotoIndices": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Rejectedphotoindices"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "baseRevision",
+          "reconstruction"
+        ],
+        "title": "RoomProposal"
+      },
+      "Swing": {
+        "properties": {
+          "hingeSide": {
+            "type": "string",
+            "enum": [
+              "START",
+              "END"
+            ],
+            "title": "Hingeside"
+          },
+          "opensInto": {
+            "type": "string",
+            "enum": [
+              "ROOM",
+              "OUTSIDE"
+            ],
+            "title": "Opensinto"
+          },
+          "maxAngleDeg": {
+            "type": "number",
+            "maximum": 180.0,
+            "minimum": 0.0,
+            "title": "Maxangledeg"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "hingeSide",
+          "opensInto",
+          "maxAngleDeg"
+        ],
+        "title": "Swing"
+      },
+      "TypedError": {
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "TypedError"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      },
+      "Wall": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "startCornerId": {
+            "type": "string",
+            "title": "Startcornerid"
+          },
+          "endCornerId": {
+            "type": "string",
+            "title": "Endcornerid"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/Evidence"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "startCornerId",
+          "endCornerId",
+          "evidence"
+        ],
+        "title": "Wall"
+      }
+    }
+  }
+}

@@ -1,3 +1,5 @@
+> **ARCHIVED (2026-12-30):** Superseded by [../../PLAN.md](../../PLAN.md) and [../../DECISIONS.md](../../DECISIONS.md) (#7). Do **not** execute tasks from this file; use the current Track 2 split in `PLAN.md`.
+
 # Track B — Furniture Catalog, Online Search, 3D Sourcing & UI
 
 **Owner:** Mir (Collaborator)  

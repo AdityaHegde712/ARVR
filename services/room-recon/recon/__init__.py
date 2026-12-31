@@ -1,0 +1,1 @@
+"""Conservative room reconstruction components."""
