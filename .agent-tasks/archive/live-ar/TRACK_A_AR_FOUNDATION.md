@@ -1,3 +1,5 @@
+> **ARCHIVED (2026-12-30):** Superseded by [../../PLAN.md](../../PLAN.md) and [../../DECISIONS.md](../../DECISIONS.md) (#7). Live AR is frozen; do **not** execute tasks from this file.
+
 # Track A — AR Foundation, Anchor Stability & Depth Ground Truth
 
 **Owner:** Aditya (Repo Owner)  

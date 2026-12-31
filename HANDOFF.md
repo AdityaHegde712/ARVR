@@ -97,7 +97,7 @@ All 11 commits on `feat/virtual-room-mvp` (off `main` `9684af4`), **Workspace-co
 - [.agent-tasks/VIRTUAL_ROOM_PLAN.md](.agent-tasks/VIRTUAL_ROOM_PLAN.md) — Locked 2–5 photo virtual room blueprint (tracked).
 - [.agent-tasks/DECISIONS.md](.agent-tasks/DECISIONS.md) — Durable project architectural decision log (tracked; see #7).
 - [.agent-tasks/PLAN.md](.agent-tasks/PLAN.md) — Earlier 4-phase / 2-track split plan (partially superseded by `VIRTUAL_ROOM_PLAN.md`).
-- [.agent-tasks/TRACK_A_AR_FOUNDATION.md](.agent-tasks/TRACK_A_AR_FOUNDATION.md), [.agent-tasks/TRACK_B_CATALOG_UI.md](.agent-tasks/TRACK_B_CATALOG_UI.md) — Prior track plans (Track A live AR frozen; Track B Issues #4/#5 open).
+- [.agent-tasks/archive/live-ar/TRACK_A_AR_FOUNDATION.md](.agent-tasks/archive/live-ar/TRACK_A_AR_FOUNDATION.md), [.agent-tasks/archive/live-ar/TRACK_B_CATALOG_UI.md](.agent-tasks/archive/live-ar/TRACK_B_CATALOG_UI.md) — Archived prior track plans (Track A live AR frozen; Track B Issues #4/#5 open).
 - [.agent-tasks/TASKS.md](.agent-tasks/TASKS.md) — Legacy short task list (stale relative to `VIRTUAL_ROOM_PLAN.md`).
 - [.agent-tasks/OVERNIGHT_DECISIONS.md](.agent-tasks/OVERNIGHT_DECISIONS.md) — Gitignored overnight decision ledger (`OD-01`..`OD-10`).
 - [.agent-tasks/HYBRID_CAPTURE_NOTES.md](.agent-tasks/HYBRID_CAPTURE_NOTES.md) — Gitignored brainstorms (hybrid capture, AI 3D assets, LiDAR/ToF, `SPVLoc`, IKEA Kreativ UX).

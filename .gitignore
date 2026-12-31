@@ -53,11 +53,15 @@ Thumbs.db
 
 # Agent state & local tooling artifacts
 .agent-tasks/*
+!.agent-tasks/README.md
 !.agent-tasks/PLAN.md
 !.agent-tasks/DECISIONS.md
-!.agent-tasks/TRACK_A_AR_FOUNDATION.md
-!.agent-tasks/TRACK_B_CATALOG_UI.md
 !.agent-tasks/VIRTUAL_ROOM_PLAN.md
+!.agent-tasks/archive/
+.agent-tasks/archive/*
+!.agent-tasks/archive/live-ar/
+!.agent-tasks/archive/live-ar/TRACK_A_AR_FOUNDATION.md
+!.agent-tasks/archive/live-ar/TRACK_B_CATALOG_UI.md
 .host-logs/
 .compactions/
 temp/
