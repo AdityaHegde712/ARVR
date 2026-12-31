@@ -68,3 +68,27 @@ def test_resolve_points_and_failures(tmp_path):
     assert resolve_point(tmp_path, "b", .5, .5).status == "UNAVAILABLE"
     assert resolve_point(tmp_path, "a", 0, 0).status == "INVALID_DEPTH"
     assert resolve_point(tmp_path, "a", 1, 1).status == "INVALID_DEPTH"
+
+
+def test_http_resolve_point_adapts_real_cache(tmp_path):
+    from fastapi.testclient import TestClient
+    from recon.app import create_app
+
+    server = create_app(tmp_path, token="")
+    job_id = "a" * 32
+    with server.state.store.db:
+        server.state.store.db.execute("INSERT INTO jobs VALUES (?, 'key', 'SUCCEEDED', 'done', NULL, ?)", (job_id, 1e11))
+    folder = tmp_path / job_id
+    points = np.ones((3, 3, 3), dtype=np.float32)
+    mask = np.ones((3, 3), bool)
+    mask[0, 0] = False
+    save_point_cache(folder, {"0.jpg": (points, mask)}, np.eye(3), np.zeros(3))
+    client = TestClient(server, raise_server_exceptions=False)
+    url = f"/v1/reconstructions/{job_id}/resolve-point"
+    result = client.post(url, json={"photo_id": 0, "u": .5, "v": .5})
+    assert result.status_code == 200
+    assert result.json() == {"x": 1., "y": 1., "z": 1., "error_m": .03}
+    missing = client.post(url, json={"photo_id": 1, "u": .5, "v": .5})
+    assert missing.status_code == 404
+    invalid = client.post(url, json={"photo_id": 0, "u": 0, "v": 0})
+    assert invalid.status_code == 422

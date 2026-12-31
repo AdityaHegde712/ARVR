@@ -72,6 +72,7 @@ import com.google.android.filament.View
 import com.google.android.filament.gltfio.FilamentInstance
 import dev.romainguy.kotlin.math.Float3
 import io.github.sceneview.SceneView
+import io.github.sceneview.gesture.CameraGestureDetector
 import io.github.sceneview.rememberCameraManipulator
 import io.github.sceneview.rememberCameraNode
 import io.github.sceneview.rememberEngine
@@ -170,7 +171,13 @@ fun RoomViewportScreen(
     val cameraManipulator = rememberCameraManipulator(
         orbitHomePosition = Float3(roomCenter.x, 4.2f, roomCenter.z + 5.2f),
         targetPosition = roomCenter,
-    )
+    ) {
+        CameraGestureDetector.DefaultCameraManipulator(
+            orbitHomePosition = Float3(roomCenter.x, 4.2f, roomCenter.z + 5.2f),
+            targetPosition = roomCenter,
+            pinchZoomSpeed = 0.25f,
+        )
+    }
     LaunchedEffect(cameraRecenterTick) {
         if (cameraRecenterTick > 0) {
             cameraNode.position = Float3(roomCenter.x, 4.2f, roomCenter.z + 5.2f)
@@ -476,6 +483,8 @@ fun RoomViewportScreen(
                         }
                         var totalMoved = 0f
                         var lastPinchDist = -1f
+                        var lastCentroidX = -1f
+                        var lastCentroidY = -1f
                         var orbitActive = false
                         var orbitAnchorY = startPos.y
                         var panActive = false
@@ -485,7 +494,7 @@ fun RoomViewportScreen(
                             val event = awaitPointerEvent()
                             val pointers = event.changes.filter { it.pressed }
                             if (pointers.size >= 2) {
-                                // Switch to two-finger pan + pinch zoom (never resize furniture).
+                                // Switch to decoupled two-finger pinch zoom OR pan (never resize furniture).
                                 if (orbitActive) {
                                     cameraManipulator.grabEnd()
                                     orbitActive = false
@@ -495,18 +504,41 @@ fun RoomViewportScreen(
                                 val cx = 0.5f * (p0.x + p1.x)
                                 val cy = 0.5f * (p0.y + p1.y)
                                 val dist = hypot((p1.x - p0.x).toDouble(), (p1.y - p0.y).toDouble()).toFloat()
-                                if (!panActive) {
-                                    cameraManipulator.grabBegin(cx.toInt(), cy.toInt(), true)
-                                    cameraManipulator.scrollBegin(cx.toInt(), cy.toInt(), dist)
+                                if (lastPinchDist < 0f) {
                                     lastPinchDist = dist
-                                    panActive = true
-                                    scrollActive = true
+                                    lastCentroidX = cx
+                                    lastCentroidY = cy
                                 } else {
-                                    cameraManipulator.grabUpdate(cx.toInt(), cy.toInt())
-                                    if (lastPinchDist > 0f && dist > 0f) {
+                                    val pinchDelta = kotlin.math.abs(dist - lastPinchDist)
+                                    val panDelta = hypot((cx - lastCentroidX).toDouble(), (cy - lastCentroidY).toDouble()).toFloat()
+                                    if (pinchDelta > 2f) {
+                                        // Prefer pinch zoom: end any active grabBegin pan first.
+                                        if (panActive) {
+                                            cameraManipulator.grabEnd()
+                                            panActive = false
+                                        }
+                                        if (!scrollActive) {
+                                            cameraManipulator.scrollBegin(cx.toInt(), cy.toInt(), lastPinchDist)
+                                            scrollActive = true
+                                        }
                                         cameraManipulator.scrollUpdate(cx.toInt(), cy.toInt(), lastPinchDist, dist)
+                                        lastPinchDist = dist
+                                        lastCentroidX = cx
+                                        lastCentroidY = cy
+                                    } else if (panDelta > 2f) {
+                                        // Near-constant finger distance: pan with centroid motion.
+                                        if (scrollActive) {
+                                            cameraManipulator.scrollEnd()
+                                            scrollActive = false
+                                        }
+                                        if (!panActive) {
+                                            cameraManipulator.grabBegin(lastCentroidX.toInt(), lastCentroidY.toInt(), true)
+                                            panActive = true
+                                        }
+                                        cameraManipulator.grabUpdate(cx.toInt(), cy.toInt())
+                                        lastCentroidX = cx
+                                        lastCentroidY = cy
                                     }
-                                    lastPinchDist = dist
                                 }
                                 mode = GestureMode.TWO_FINGER_NAV
                                 pointers.forEach { it.consume() }
@@ -519,6 +551,9 @@ fun RoomViewportScreen(
                                     cameraManipulator.scrollEnd()
                                     scrollActive = false
                                 }
+                                lastPinchDist = -1f
+                                lastCentroidX = -1f
+                                lastCentroidY = -1f
                                 val p = pointers[0]
                                 val dx = p.position.x - startPos.x
                                 val dy = p.position.y - startPos.y

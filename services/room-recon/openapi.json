@@ -756,6 +756,45 @@
           },
           "evidence": {
             "$ref": "#/components/schemas/Evidence"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "BED",
+                  "DESK",
+                  "SEAT",
+                  "STORAGE",
+                  "OTHER"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "colorHex": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^#[0-9A-F]{6}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Colorhex"
+          },
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "PRESENT",
+              "PLANNED_REMOVAL"
+            ],
+            "title": "Disposition",
+            "default": "PRESENT"
           }
         },
         "additionalProperties": false,
