@@ -538,4 +538,64 @@ class RoomEditorStateTest {
         assertEquals(com.arvr.app.room.ObstacleCategory.BED, updated.category)
         assertEquals("#A47E56", updated.colorHex)
     }
+
+    @Test
+    fun `replaceWithProposal replaces default CONFIRMED room cleanly and is undoable`() {
+        val state = RoomEditorState(
+            initialLayout = RoomEditorState.createDefaultRectRoom(4f, 3f, 2.6f, doorWidthM = 0.9f, checkLengthM = 3f),
+        )
+        state.attestFullFloorObserved(true)
+        assertEquals(4, state.layout.walls.size)
+        assertTrue(state.layout.observedFloor.isNotEmpty())
+        assertNotNull(state.layout.scale.verification)
+
+        val newCorners = listOf(
+            com.arvr.app.room.Corner("r0", 0f, 0f),
+            com.arvr.app.room.Corner("r1", 5f, 0f),
+            com.arvr.app.room.Corner("r2", 5f, -4f),
+            com.arvr.app.room.Corner("r3", 0f, -4f),
+        )
+        val ev = Evidence(Source.PHOTO_OBSERVED, Review.PROPOSED, 0.1f)
+        val threeWalls = listOf(
+            com.arvr.app.room.Wall("rw0", "r0", "r1", ev),
+            com.arvr.app.room.Wall("rw1", "r1", "r2", ev),
+            com.arvr.app.room.Wall("rw2", "r2", "r3", ev),
+        )
+        val proposedObs = Obstacle(
+            id = "robs-0",
+            label = "Reconstructed Bed",
+            centerX = 2.5f,
+            centerZ = -2.0f,
+            yawDeg = 0f,
+            widthM = 1.6f,
+            depthM = 2.0f,
+            bottomM = 0f,
+            topM = 0.6f,
+            evidence = ev,
+        )
+        val proposal = RoomProposal(
+            baseRevision = state.layout.revision,
+            reconstruction = ReconstructionRef("j-rep", "abc", "mapanything", "v1", "sha"),
+            proposedCorners = newCorners,
+            proposedWalls = threeWalls,
+            proposedObstacles = listOf(proposedObs),
+        )
+
+        state.replaceWithProposal(proposal)
+
+        assertEquals(3, state.layout.walls.size)
+        assertEquals(newCorners, state.layout.corners)
+        assertEquals(1, state.layout.obstacles.size)
+        assertEquals("robs-0", state.layout.obstacles.first().id)
+        assertTrue(state.layout.observedFloor.isEmpty())
+        assertTrue(state.layout.unknownPatches.isEmpty())
+        assertEquals(null, state.layout.scale.calibration)
+        assertEquals(null, state.layout.scale.verification)
+        assertEquals(null, state.layout.scale.verificationErrorM)
+
+        assertTrue(state.undo())
+        assertEquals(4, state.layout.walls.size)
+        assertTrue(state.layout.observedFloor.isNotEmpty())
+        assertNotNull(state.layout.scale.verification)
+    }
 }

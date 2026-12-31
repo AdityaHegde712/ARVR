@@ -561,6 +561,32 @@ class RoomEditorState(
         return true
     }
 
+    /**
+     * Replaces the current room shell cleanly with [proposal] (undoable).
+     * Clears stale scale, unknown patches, hidden flags, and selection.
+     */
+    fun replaceWithProposal(proposal: RoomProposal) {
+        val current = layout
+        selectedPlacementId = null
+        selectedObstacleId = null
+        hiddenObstacleIds = emptySet()
+
+        commit(
+            current.copy(
+                revision = current.revision + 1L,
+                corners = proposal.proposedCorners,
+                walls = proposal.proposedWalls,
+                openings = proposal.proposedOpenings,
+                obstacles = proposal.proposedObstacles,
+                ceilingHeight = proposal.ceilingHeight ?: current.ceilingHeight,
+                observedFloor = proposal.proposedObservedFloor,
+                scale = ScaleEvidence(),
+                unknownPatches = emptyList(),
+                reconstruction = proposal.reconstruction,
+            ),
+        )
+    }
+
     private fun <T> mergeByIdPreservingConfirmed(
         existing: List<T>,
         proposed: List<T>,

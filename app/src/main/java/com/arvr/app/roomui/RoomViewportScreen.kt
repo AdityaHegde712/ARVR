@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -29,6 +30,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +63,7 @@ import com.arvr.app.room.Placement
 import com.arvr.app.room.Review
 import com.arvr.app.room.RoomCutaway
 import com.arvr.app.room.RoomLayout
+import com.arvr.app.room.RoomProposal
 import com.google.android.filament.MaterialInstance
 import com.arvr.app.ui.ModelPickerSheet
 import com.arvr.app.ui.ModelPickerState
@@ -134,7 +137,10 @@ fun RoomViewportScreen(
     var editingObstacle by remember { mutableStateOf<Obstacle?>(null) }
     var showReconDialog by remember { mutableStateOf(false) }
     var showMinimap by remember { mutableStateOf(true) }
+    var showItemsMenu by remember { mutableStateOf(false) }
     var showDispositionDialog by remember { mutableStateOf(false) }
+    var pendingImportedProposal by remember { mutableStateOf<RoomProposal?>(null) }
+    var cameraRecenterTick by remember { mutableIntStateOf(0) }
     var pickerLoadingId by remember { mutableStateOf<String?>(null) }
     var pickerError by remember { mutableStateOf<String?>(null) }
 
@@ -165,6 +171,12 @@ fun RoomViewportScreen(
         orbitHomePosition = Float3(roomCenter.x, 4.2f, roomCenter.z + 5.2f),
         targetPosition = roomCenter,
     )
+    LaunchedEffect(cameraRecenterTick) {
+        if (cameraRecenterTick > 0) {
+            cameraNode.position = Float3(roomCenter.x, 4.2f, roomCenter.z + 5.2f)
+            cameraNode.lookAt(roomCenter)
+        }
+    }
 
     // Cutaway wall visibility state with angle hysteresis to prevent flicker.
     val hiddenWallIds = remember { mutableStateMapOf<String, Boolean>() }
@@ -262,17 +274,32 @@ fun RoomViewportScreen(
                 hiddenWallIds.putAll(nextHidden)
             },
         ) {
-            // Floor slab (thin box below y = 0 so top face sits cleanly at y = 0).
-            if (layout.corners.size >= 3) {
-                val minX = layout.corners.minOf { it.x }
-                val maxX = layout.corners.maxOf { it.x }
-                val minZ = layout.corners.minOf { it.z }
-                val maxZ = layout.corners.maxOf { it.z }
-                CubeNode(
-                    size = Float3(maxX - minX, 0.04f, maxZ - minZ),
-                    center = Float3(0.5f * (minX + maxX), -0.02f, 0.5f * (minZ + maxZ)),
-                    materialInstance = if (layout.observedFloor.isNotEmpty()) observedFloorMat else floorMat,
-                )
+            // Floor slab spanning union of corners AND obstacle footprints so open-side rooms stay grounded.
+            val floorXs = mutableListOf<Float>()
+            val floorZs = mutableListOf<Float>()
+            for (c in layout.corners) {
+                floorXs.add(c.x)
+                floorZs.add(c.z)
+            }
+            for (obs in layout.obstacles) {
+                val r = 0.5f * hypot(obs.widthM.toDouble(), obs.depthM.toDouble()).toFloat()
+                floorXs.add(obs.centerX - r)
+                floorXs.add(obs.centerX + r)
+                floorZs.add(obs.centerZ - r)
+                floorZs.add(obs.centerZ + r)
+            }
+            if (floorXs.size >= 2 && floorZs.size >= 2) {
+                val minX = floorXs.min()
+                val maxX = floorXs.max()
+                val minZ = floorZs.min()
+                val maxZ = floorZs.max()
+                key("floor-slab") {
+                    CubeNode(
+                        size = Float3((maxX - minX).coerceAtLeast(0.5f), 0.04f, (maxZ - minZ).coerceAtLeast(0.5f)),
+                        center = Float3(0.5f * (minX + maxX), -0.02f, 0.5f * (minZ + maxZ)),
+                        materialInstance = if (layout.observedFloor.isNotEmpty()) observedFloorMat else floorMat,
+                    )
+                }
             }
 
             // Cutaway walls (collision ALWAYS uses all walls regardless of visibility).
@@ -290,33 +317,37 @@ fun RoomViewportScreen(
                 val midX = 0.5f * (a.x + b.x)
                 val midZ = 0.5f * (a.z + b.z)
 
-                CubeNode(
-                    size = Float3(len, wallHeight, WALL_THICKNESS_M),
-                    position = Float3(midX, wallHeight * 0.5f, midZ),
-                    rotation = Float3(0f, yawDeg, 0f),
-                    materialInstance = if (wall.evidence.review == Review.CONFIRMED) wallMat else wallProposedMat,
-                )
-                // Subtle matte baseboard trim for crisp floor-wall depth separation.
-                CubeNode(
-                    size = Float3(len, 0.10f, WALL_THICKNESS_M + 0.015f),
-                    position = Float3(midX, 0.05f, midZ),
-                    rotation = Float3(0f, yawDeg, 0f),
-                    materialInstance = baseboardMat,
-                )
+                key(wall.id) {
+                    CubeNode(
+                        size = Float3(len, wallHeight, WALL_THICKNESS_M),
+                        position = Float3(midX, wallHeight * 0.5f, midZ),
+                        rotation = Float3(0f, yawDeg, 0f),
+                        materialInstance = if (wall.evidence.review == Review.CONFIRMED) wallMat else wallProposedMat,
+                    )
+                    // Subtle matte baseboard trim for crisp floor-wall depth separation.
+                    CubeNode(
+                        size = Float3(len, 0.10f, WALL_THICKNESS_M + 0.015f),
+                        position = Float3(midX, 0.05f, midZ),
+                        rotation = Float3(0f, yawDeg, 0f),
+                        materialInstance = baseboardMat,
+                    )
+                }
             }
 
             // Unknown patches left by removed obstacles (flat muted amber-grey warning slab).
-            for (patch in layout.unknownPatches) {
-                if (patch.vertices.size < 3) continue
+            layout.unknownPatches.forEachIndexed { patchIdx, patch ->
+                if (patch.vertices.size < 3) return@forEachIndexed
                 val pMinX = patch.vertices.minOf { it.x }
                 val pMaxX = patch.vertices.maxOf { it.x }
                 val pMinZ = patch.vertices.minOf { it.z }
                 val pMaxZ = patch.vertices.maxOf { it.z }
-                CubeNode(
-                    size = Float3((pMaxX - pMinX).coerceAtLeast(0.05f), 0.014f, (pMaxZ - pMinZ).coerceAtLeast(0.05f)),
-                    position = Float3(0.5f * (pMinX + pMaxX), 0.008f, 0.5f * (pMinZ + pMaxZ)),
-                    materialInstance = unknownPatchMat,
-                )
+                key("patch-$patchIdx") {
+                    CubeNode(
+                        size = Float3((pMaxX - pMinX).coerceAtLeast(0.05f), 0.014f, (pMaxZ - pMinZ).coerceAtLeast(0.05f)),
+                        position = Float3(0.5f * (pMinX + pMaxX), 0.008f, 0.5f * (pMinZ + pMaxZ)),
+                        materialInstance = unknownPatchMat,
+                    )
+                }
             }
 
             // Doorway/opening markers along their parent walls.
@@ -334,110 +365,127 @@ fun RoomViewportScreen(
                 val cx = a.x + tx * (opening.offsetM + opening.widthM * 0.5f)
                 val cz = a.z + tz * (opening.offsetM + opening.widthM * 0.5f)
                 val markerHeight = if (opening.kind == OpeningKind.DOOR) opening.heightM else opening.heightM
-                CubeNode(
-                    size = Float3(opening.widthM, markerHeight, WALL_THICKNESS_M + 0.02f),
-                    position = Float3(cx, opening.sillM + markerHeight * 0.5f, cz),
-                    rotation = Float3(0f, yawDeg, 0f),
-                    materialInstance = doorMat,
-                )
+                key(opening.id) {
+                    CubeNode(
+                        size = Float3(opening.widthM, markerHeight, WALL_THICKNESS_M + 0.02f),
+                        position = Float3(cx, opening.sillM + markerHeight * 0.5f, cz),
+                        rotation = Float3(0f, yawDeg, 0f),
+                        materialInstance = doorMat,
+                    )
+                }
             }
 
             // Obstacle symmetric parametric silhouettes (inside conservative collider box).
             for (obs in layout.obstacles) {
-                val isHidden = editorState.isObstacleHidden(obs.id)
-                val referencedByActiveVerdict = activeFit != null &&
-                    activeFit.verdict != FitVerdict.CLEAR &&
-                    activeFit.reasons.any { it.contains("(${obs.id})") }
+                key(obs.id) {
+                    val isHidden = editorState.isObstacleHidden(obs.id)
+                    val referencedByActiveVerdict = activeFit != null &&
+                        activeFit.verdict != FitVerdict.CLEAR &&
+                        activeFit.reasons.any { it.contains("(${obs.id})") }
 
-                if (isHidden) {
-                    if (referencedByActiveVerdict) {
-                        val h = (obs.topM - obs.bottomM).coerceAtLeast(0.05f)
-                        CubeNode(
-                            size = Float3(obs.widthM, h, obs.depthM),
-                            position = Float3(obs.centerX, obs.bottomM + h * 0.5f, obs.centerZ),
-                            rotation = Float3(0f, obs.yawDeg, 0f),
-                            materialInstance = hiddenGhostMat,
-                        )
+                    if (isHidden) {
+                        if (referencedByActiveVerdict) {
+                            val h = (obs.topM - obs.bottomM).coerceAtLeast(0.05f)
+                            CubeNode(
+                                size = Float3(obs.widthM, h, obs.depthM),
+                                position = Float3(obs.centerX, obs.bottomM + h * 0.5f, obs.centerZ),
+                                rotation = Float3(0f, obs.yawDeg, 0f),
+                                materialInstance = hiddenGhostMat,
+                            )
+                        }
+                    } else {
+                        val baseColor = if (obs.id == selectedObstacleId) {
+                            Color(0xFF38BDF8)
+                        } else {
+                            RoomObstacleVisuals.resolveObstacleColor(obs)
+                        }
+                        RoomObstacleVisuals.silhouetteParts(obs).forEachIndexed { partIndex, part ->
+                            key(partIndex) {
+                                val shaded = RoomObstacleVisuals.applyShade(baseColor, part.shadeFactor)
+                                CubeNode(
+                                    size = part.size,
+                                    position = RoomObstacleVisuals.toWorldPosition(obs, part.localOffset),
+                                    rotation = Float3(0f, obs.yawDeg, 0f),
+                                    materialInstance = materialForColor(shaded),
+                                )
+                            }
+                        }
                     }
-                    continue
-                }
-
-                val baseColor = if (obs.id == selectedObstacleId) {
-                    Color(0xFF38BDF8)
-                } else {
-                    RoomObstacleVisuals.resolveObstacleColor(obs)
-                }
-                for (part in RoomObstacleVisuals.silhouetteParts(obs)) {
-                    val shaded = RoomObstacleVisuals.applyShade(baseColor, part.shadeFactor)
-                    CubeNode(
-                        size = part.size,
-                        position = RoomObstacleVisuals.toWorldPosition(obs, part.localOffset),
-                        rotation = Float3(0f, obs.yawDeg, 0f),
-                        materialInstance = materialForColor(shaded),
-                    )
                 }
             }
 
             // Placed furniture models (1:1 SI metres, no scaling, embedded lights disabled).
             for (placement in layout.placements) {
-                val instance = loadedInstances[placement.modelId]
-                val verdict = editorState.fitResults[placement.id]?.verdict
-                if (instance != null) {
-                    ModelNode(
-                        modelInstance = instance,
-                        scaleToUnits = null,
-                        position = Float3(placement.x, placement.elevationM - placement.bounds.minY, placement.z),
-                        rotation = Float3(0f, placement.yawDeg, 0f),
-                        apply = {
-                            // Disable embedded GLB lights (e.g. glam_velvet_sofa Key Light).
-                            lightNodes.forEach { light -> light.intensity = 0f }
-                        },
-                    )
-                } else {
-                    val b = placement.bounds
-                    val w = (b.maxX - b.minX).coerceAtLeast(0.1f)
-                    val h = (b.maxY - b.minY).coerceAtLeast(0.1f)
-                    val d = (b.maxZ - b.minZ).coerceAtLeast(0.1f)
-                    val mat = when {
-                        verdict == FitVerdict.BLOCKED -> blockedMat
-                        placement.id == selectedPlacementId -> selectedMat
-                        else -> proxyMat
+                key(placement.id) {
+                    val instance = loadedInstances[placement.modelId]
+                    val verdict = editorState.fitResults[placement.id]?.verdict
+                    if (instance != null) {
+                        ModelNode(
+                            modelInstance = instance,
+                            scaleToUnits = null,
+                            position = Float3(placement.x, placement.elevationM - placement.bounds.minY, placement.z),
+                            rotation = Float3(0f, placement.yawDeg, 0f),
+                            apply = {
+                                // Disable embedded GLB lights (e.g. glam_velvet_sofa Key Light).
+                                lightNodes.forEach { light -> light.intensity = 0f }
+                            },
+                        )
+                    } else {
+                        val b = placement.bounds
+                        val w = (b.maxX - b.minX).coerceAtLeast(0.1f)
+                        val h = (b.maxY - b.minY).coerceAtLeast(0.1f)
+                        val d = (b.maxZ - b.minZ).coerceAtLeast(0.1f)
+                        val mat = when {
+                            verdict == FitVerdict.BLOCKED -> blockedMat
+                            placement.id == selectedPlacementId -> selectedMat
+                            else -> proxyMat
+                        }
+                        CubeNode(
+                            size = Float3(w, h, d),
+                            position = Float3(placement.x, placement.elevationM + h * 0.5f, placement.z),
+                            rotation = Float3(0f, placement.yawDeg, 0f),
+                            materialInstance = mat,
+                        )
                     }
-                    CubeNode(
-                        size = Float3(w, h, d),
-                        position = Float3(placement.x, placement.elevationM + h * 0.5f, placement.z),
-                        rotation = Float3(0f, placement.yawDeg, 0f),
-                        materialInstance = mat,
-                    )
                 }
             }
         }
 
-        // Single gesture arbiter overlay: drag selected item on y=0, orbit elsewhere, 2-finger pan/zoom, tap picks.
+        // Single gesture arbiter overlay: nearest-neighbor drag, inverted-Y orbit, 2-finger pan + pinch zoom, tap picks.
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(layout.placements, layout.obstacles, selectedPlacementId) {
+                .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val startPos = down.position
                         val hitOnDown = intersectFloorY0(filamentView, startPos.x, startPos.y)
-                        val selected = editorState.selectedPlacement
-                        var mode = when {
-                            hitOnDown != null && selected != null && isNearPlacement(hitOnDown, selected) ->
-                                GestureMode.DRAG_ITEM
-                            else -> GestureMode.PENDING_ORBIT
+                        val nearestOnDown = if (hitOnDown != null) {
+                            editorState.layout.placements
+                                .filter { isNearPlacement(hitOnDown, it) }
+                                .minByOrNull { hypot((it.x - hitOnDown.first).toDouble(), (it.z - hitOnDown.second).toDouble()) }
+                        } else {
+                            null
+                        }
+                        var mode = if (nearestOnDown != null) {
+                            editorState.selectPlacement(nearestOnDown.id)
+                            stateTick += 1
+                            GestureMode.DRAG_ITEM
+                        } else {
+                            GestureMode.PENDING_ORBIT
                         }
                         var totalMoved = 0f
                         var lastPinchDist = -1f
                         var orbitActive = false
+                        var orbitAnchorY = startPos.y
                         var panActive = false
+                        var scrollActive = false
 
                         do {
                             val event = awaitPointerEvent()
                             val pointers = event.changes.filter { it.pressed }
                             if (pointers.size >= 2) {
-                                // Switch to two-finger pan/zoom (never resize furniture).
+                                // Switch to two-finger pan + pinch zoom (never resize furniture).
                                 if (orbitActive) {
                                     cameraManipulator.grabEnd()
                                     orbitActive = false
@@ -449,19 +497,28 @@ fun RoomViewportScreen(
                                 val dist = hypot((p1.x - p0.x).toDouble(), (p1.y - p0.y).toDouble()).toFloat()
                                 if (!panActive) {
                                     cameraManipulator.grabBegin(cx.toInt(), cy.toInt(), true)
+                                    cameraManipulator.scrollBegin(cx.toInt(), cy.toInt(), dist)
                                     lastPinchDist = dist
                                     panActive = true
+                                    scrollActive = true
                                 } else {
                                     cameraManipulator.grabUpdate(cx.toInt(), cy.toInt())
-                                    if (lastPinchDist > 0f) {
-                                        val delta = (lastPinchDist - dist) * 0.01f
-                                        cameraManipulator.scrollUpdate(cx.toInt(), cy.toInt(), 0f, delta)
+                                    if (lastPinchDist > 0f && dist > 0f) {
+                                        cameraManipulator.scrollUpdate(cx.toInt(), cy.toInt(), lastPinchDist, dist)
                                     }
                                     lastPinchDist = dist
                                 }
                                 mode = GestureMode.TWO_FINGER_NAV
                                 pointers.forEach { it.consume() }
                             } else if (pointers.size == 1) {
+                                if (panActive) {
+                                    cameraManipulator.grabEnd()
+                                    panActive = false
+                                }
+                                if (scrollActive) {
+                                    cameraManipulator.scrollEnd()
+                                    scrollActive = false
+                                }
                                 val p = pointers[0]
                                 val dx = p.position.x - startPos.x
                                 val dy = p.position.y - startPos.y
@@ -476,10 +533,12 @@ fun RoomViewportScreen(
                                     p.consume()
                                 } else if (mode == GestureMode.PENDING_ORBIT && totalMoved > 12f) {
                                     if (!orbitActive) {
+                                        orbitAnchorY = p.position.y
                                         cameraManipulator.grabBegin(p.position.x.toInt(), p.position.y.toInt(), false)
                                         orbitActive = true
                                     }
-                                    cameraManipulator.grabUpdate(p.position.x.toInt(), p.position.y.toInt())
+                                    val invY = (2f * orbitAnchorY - p.position.y).toInt()
+                                    cameraManipulator.grabUpdate(p.position.x.toInt(), invY)
                                     p.consume()
                                 }
                             }
@@ -487,8 +546,9 @@ fun RoomViewportScreen(
 
                         if (orbitActive) cameraManipulator.grabEnd()
                         if (panActive) cameraManipulator.grabEnd()
+                        if (scrollActive) cameraManipulator.scrollEnd()
 
-                        // Treat short press without drag as a pick tap.
+                        // Treat short press without drag as a pick tap (never auto-open modal dialog).
                         if (totalMoved <= 12f && hitOnDown != null) {
                             val pickedPlacement = editorState.layout.placements
                                 .minByOrNull { hypot((it.x - hitOnDown.first).toDouble(), (it.z - hitOnDown.second).toDouble()) }
@@ -498,13 +558,18 @@ fun RoomViewportScreen(
                             } else {
                                 val pickedObs = editorState.layout.obstacles
                                     .minByOrNull { hypot((it.centerX - hitOnDown.first).toDouble(), (it.centerZ - hitOnDown.second).toDouble()) }
-                                    ?.takeIf { hypot((it.centerX - hitOnDown.first).toDouble(), (it.centerZ - hitOnDown.second).toDouble()) < 1.0 }
+                                    ?.takeIf { obs ->
+                                        val hitR = maxOf(
+                                            1.0f,
+                                            hypot((obs.widthM * 0.5f).toDouble(), (obs.depthM * 0.5f).toDouble()).toFloat(),
+                                        )
+                                        hypot((obs.centerX - hitOnDown.first).toDouble(), (obs.centerZ - hitOnDown.second).toDouble()) <= hitR
+                                    }
                                 if (pickedObs != null) {
                                     editorState.selectObstacle(pickedObs.id)
-                                    editingObstacle = pickedObs
-                                    showObstacleDialog = true
                                 } else {
                                     editorState.selectPlacement(null)
+                                    editorState.selectObstacle(null)
                                 }
                             }
                             stateTick += 1
@@ -548,6 +613,9 @@ fun RoomViewportScreen(
                         }
                         TextButton(onClick = { showReconDialog = true }) {
                             Text("Scan", fontSize = 12.sp)
+                        }
+                        TextButton(onClick = { showItemsMenu = !showItemsMenu }) {
+                            Text("Items", fontSize = 12.sp, color = if (showItemsMenu) AccentBlue else HudText)
                         }
                         TextButton(onClick = { showMinimap = !showMinimap }) {
                             Text("Map", fontSize = 12.sp, color = if (showMinimap) AccentBlue else HudMuted)
@@ -612,6 +680,107 @@ fun RoomViewportScreen(
                         fontSize = 11.sp,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
                     )
+                }
+            }
+
+            if (showItemsMenu) {
+                Surface(
+                    color = HudBg,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, HudBorder, RoundedCornerShape(10.dp)),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(8.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Scene Items (${layout.placements.size} placed, ${layout.obstacles.size} existing)",
+                                color = HudText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            TextButton(onClick = { showItemsMenu = false }) {
+                                Text("Close", fontSize = 11.sp, color = HudMuted)
+                            }
+                        }
+                        if (layout.placements.isEmpty() && layout.obstacles.isEmpty()) {
+                            Text("No items in room yet.", color = HudMuted, fontSize = 11.sp)
+                        }
+                        for (p in layout.placements) {
+                            val verdict = editorState.fitResults[p.id]?.verdict
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        if (p.id == selectedPlacementId) Color(0x3338BDF8) else Color.Transparent,
+                                        RoundedCornerShape(6.dp),
+                                    )
+                                    .clickable {
+                                        editorState.selectPlacement(p.id)
+                                        stateTick += 1
+                                        showItemsMenu = false
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(Modifier.size(10.dp).background(Color(0xFF38BDF8), CircleShape))
+                                    Text(p.modelId, color = HudText, fontSize = 12.sp)
+                                }
+                                FitVerdictPill(verdict)
+                            }
+                        }
+                        for (obs in layout.obstacles) {
+                            val dotColor = RoomObstacleVisuals.resolveObstacleColor(obs).copy(alpha = 1f)
+                            val tags = buildList {
+                                obs.category?.name?.let { add(it) }
+                                if (obs.evidence.review == Review.PROPOSED) add("[Proposed]")
+                                if (obs.disposition == ObstacleDisposition.PLANNED_REMOVAL) add("[Plan remove]")
+                                if (editorState.isObstacleHidden(obs.id)) add("[Hidden]")
+                            }.joinToString(" ")
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        if (obs.id == selectedObstacleId) Color(0x3338BDF8) else Color.Transparent,
+                                        RoundedCornerShape(6.dp),
+                                    )
+                                    .clickable {
+                                        editorState.selectObstacle(obs.id)
+                                        stateTick += 1
+                                        showItemsMenu = false
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(Modifier.size(10.dp).background(dotColor, CircleShape))
+                                    Text(obs.label, color = HudText, fontSize = 12.sp)
+                                }
+                                if (tags.isNotEmpty()) {
+                                    Text(tags, color = HudMuted, fontSize = 10.sp)
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -886,9 +1055,43 @@ fun RoomViewportScreen(
             },
             onDismiss = { showReconDialog = false },
             onAcceptProposal = { proposal ->
-                val merged = editorState.mergeProposal(proposal)
-                stateTick += 1
-                merged
+                pendingImportedProposal = proposal
+                true
+            },
+        )
+    }
+
+    pendingImportedProposal?.let { imported ->
+        AlertDialog(
+            containerColor = Color(0xFF181D25),
+            titleContentColor = HudText,
+            textContentColor = HudMuted,
+            onDismissRequest = { pendingImportedProposal = null },
+            title = { Text("Import room proposal") },
+            text = {
+                Text(
+                    "Replace the current room shell with ${imported.proposedWalls.size} wall(s) and " +
+                        "${imported.proposedObstacles.size} obstacle(s), or merge keeping confirmed items?",
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        editorState.replaceWithProposal(imported)
+                        pendingImportedProposal = null
+                        stateTick += 1
+                        cameraRecenterTick += 1
+                    },
+                ) { Text("Replace current room") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        editorState.mergeProposal(imported)
+                        pendingImportedProposal = null
+                        stateTick += 1
+                    },
+                ) { Text("Merge keeping confirmed", color = HudText) }
             },
         )
     }
