@@ -37,6 +37,7 @@ android {
     androidResources {
         // GLBs barely compress, and stored uncompressed they can be opened by file descriptor.
         noCompress += "glb"
+        noCompress += "tflite"
     }
 
     packaging {

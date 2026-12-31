@@ -51,6 +51,8 @@ import com.arvr.app.model.RemoteMarketplaceModelProvider
 import com.arvr.app.model.modelCredits
 import com.arvr.app.roomui.RoomHomePlaceholder
 import com.arvr.app.ui.CrosshairOverlay
+import com.arvr.app.ui.DepthModelLoadingOverlay
+import com.arvr.app.ui.DepthModelReadiness
 import com.arvr.app.ui.DepthToggle
 import com.arvr.app.ui.ErrorOverlay
 import com.arvr.app.ui.ModelPickerSheet
@@ -241,6 +243,10 @@ private fun ArExperience() {
 
         CrosshairOverlay(placementMode = placementMode)
 
+        if (coordinator.depthModelReadiness == DepthModelReadiness.Loading) {
+            DepthModelLoadingOverlay(Modifier.align(Alignment.Center).padding(16.dp))
+        }
+
         Column(modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).statusBarsPadding()) {
             Surface(color = Color.Black.copy(alpha = 0.55f)) {
                 Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
@@ -257,7 +263,7 @@ private fun ArExperience() {
                     )
                     DepthToggle(
                         currentMode = coordinator.depthMode,
-                        mlAvailable = coordinator.mlDepthSource.isAvailable(),
+                        mlAvailable = coordinator.depthModelReadiness == DepthModelReadiness.Ready,
                         apiSupported = apiDepthSupported,
                         onModeChange = { coordinator.requestDepthMode(it) },
                     )

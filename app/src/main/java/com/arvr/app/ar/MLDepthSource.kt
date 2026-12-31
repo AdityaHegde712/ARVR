@@ -2,15 +2,15 @@ package com.arvr.app.ar
 
 import android.content.Context
 import org.tensorflow.lite.Interpreter
-import java.io.FileNotFoundException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.channels.FileChannel
 
 class DepthMap(val width: Int, val height: Int, val data: FloatArray)
 
 class MLModelLoadException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
-class MLDepthSource(private val interpreterProvider: (ByteArray) -> Interpreter) {
+class MLDepthSource(private val interpreterProvider: (ByteBuffer) -> Interpreter) {
 
     private var interpreter: Interpreter? = null
     private var inputShape: IntArray = intArrayOf()
@@ -18,15 +18,32 @@ class MLDepthSource(private val interpreterProvider: (ByteArray) -> Interpreter)
 
     fun load(context: Context): Boolean {
         return try {
-            val bytes = context.assets.open(MODEL_PATH).use { it.readBytes() }
-            val interp = interpreterProvider(bytes)
+            val interp = interpreterProvider(readModel(context))
             interpreter = interp
             inputShape = interp.getInputTensor(0).shape()
             outputShape = interp.getOutputTensor(0).shape()
             true
         } catch (e: Exception) {
             false
+        } catch (e: OutOfMemoryError) {
+            false
+        } catch (e: LinkageError) {
+            false
         }
+    }
+
+    /** Memory-maps the model so its ~94 MB never lands on the Java heap; copies only if it is compressed. */
+    private fun readModel(context: Context): ByteBuffer {
+        val mapped = runCatching {
+            context.assets.openFd(MODEL_PATH).use { fd ->
+                fd.createInputStream().use { stream ->
+                    stream.channel.map(FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.declaredLength)
+                }
+            }
+        }.getOrNull()
+        if (mapped != null) return mapped
+        val bytes = context.assets.open(MODEL_PATH).use { it.readBytes() }
+        return ByteBuffer.allocateDirect(bytes.size).put(bytes).apply { rewind() }
     }
 
     fun isAvailable(): Boolean = interpreter != null
@@ -73,6 +90,8 @@ class MLDepthSource(private val interpreterProvider: (ByteArray) -> Interpreter)
 
             DepthMap(outputW, outputH, depthData)
         } catch (e: Exception) {
+            null
+        } catch (e: OutOfMemoryError) {
             null
         }
     }
