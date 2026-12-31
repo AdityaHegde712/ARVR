@@ -696,8 +696,9 @@ fun RoomViewportScreen(
             },
             onDismiss = { showReconDialog = false },
             onAcceptProposal = { proposal ->
-                editorState.mergeProposal(proposal)
+                val merged = editorState.mergeProposal(proposal)
                 stateTick += 1
+                merged
             },
         )
     }

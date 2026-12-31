@@ -140,3 +140,47 @@ class JobStatus(Model):
     status: Literal["QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "EXPIRED"]
     stage: str
     error: TypedError | None = None
+
+
+class Submitted(Model):
+    job_id: str
+
+
+class GPU(Model):
+    available: bool = False
+    name: str | None = None
+    memory_total_mib: int | None = None
+    memory_used_mib: int | None = None
+
+
+class QueueState(Model):
+    running: int
+    queued: int
+    accepting: bool
+
+
+class Health(Model):
+    status: Literal["ok"]
+    service: Literal["room-recon"]
+    api_version: str
+    auth_required: bool
+    gpu: GPU
+    model_ready: bool
+    queue: QueueState
+
+
+class PhotoPoint(Model):
+    photo_id: int = Field(strict=True, ge=0)
+    u: float = Field(strict=True, ge=0, le=1)
+    v: float = Field(strict=True, ge=0, le=1)
+
+
+class ResolvedPoint(Model):
+    x: float
+    y: float
+    z: float
+    error_m: float | None = None
+
+
+class Detail(Model):
+    detail: str

@@ -1,11 +1,13 @@
 package com.arvr.app.roomui
 
 import com.arvr.app.room.RoomProposal
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayOutputStream
+import java.net.HttpRetryException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
@@ -30,19 +32,54 @@ enum class ReconErrorCode {
     INTERNAL,
 }
 
+// Wire names below follow services/room-recon/openapi.json. RoomReconClientTest checks they still match.
+
 @Serializable
 data class ReconSubmitResponse(
-    val jobId: String,
-    val state: ReconJobState = ReconJobState.QUEUED,
+    @SerialName("job_id") val jobId: String,
+)
+
+@Serializable
+data class ReconJobError(
+    val code: ReconErrorCode,
+    val message: String,
 )
 
 @Serializable
 data class JobStatusResponse(
-    val jobId: String,
-    val state: ReconJobState,
+    @SerialName("job_id") val jobId: String,
+    @SerialName("status") val state: ReconJobState,
     val stage: String? = null,
-    val errorCode: ReconErrorCode? = null,
-    val errorMessage: String? = null,
+    val error: ReconJobError? = null,
+) {
+    val errorCode: ReconErrorCode? get() = error?.code
+    val errorMessage: String? get() = error?.message
+}
+
+@Serializable
+data class ReconHealth(
+    val status: String,
+    val service: String,
+    @SerialName("api_version") val apiVersion: String,
+    @SerialName("auth_required") val authRequired: Boolean,
+    val gpu: ReconGpu,
+    @SerialName("model_ready") val modelReady: Boolean,
+    val queue: ReconQueue,
+)
+
+@Serializable
+data class ReconGpu(
+    val available: Boolean,
+    val name: String? = null,
+    @SerialName("memory_total_mib") val memoryTotalMib: Int? = null,
+    @SerialName("memory_used_mib") val memoryUsedMib: Int? = null,
+)
+
+@Serializable
+data class ReconQueue(
+    val running: Int,
+    val queued: Int,
+    val accepting: Boolean,
 )
 
 class RoomReconException(
@@ -58,6 +95,8 @@ data class ReconHttpRequest(
     val headers: Map<String, String> = emptyMap(),
     val body: ByteArray? = null,
     val contentType: String? = null,
+    /** Called as (bytes sent, total bytes) while the body is written. Throwing aborts the request. */
+    val onBodyProgress: ((Long, Long) -> Unit)? = null,
 )
 
 data class ReconHttpResponse(
@@ -77,12 +116,32 @@ class RoomReconClient(
     private val transport: ReconTransport = HttpUrlConnectionTransport(),
     private val json: Json = defaultJson,
 ) {
+    /** Checks that the server is reachable and accepts [bearerToken]. */
+    fun checkHealth(baseUrl: String, bearerToken: String? = null): ReconHealth {
+        val response = transport.execute(
+            ReconHttpRequest(
+                method = "GET",
+                url = "${normalizeBaseUrl(baseUrl)}/health",
+                headers = authHeaders(bearerToken),
+            ),
+        )
+        if (response.statusCode !in 200..299) {
+            throw mapErrorResponse(response)
+        }
+        val health = runCatching { json.decodeFromString(ReconHealth.serializer(), response.body) }.getOrNull()
+        if (health?.service != "room-recon") {
+            throw RoomReconException("Something answered at this address, but it is not the room scan server.")
+        }
+        return health
+    }
+
     fun submitReconstruction(
         baseUrl: String,
         bearerToken: String? = null,
         photos: List<ByteArray>,
         metadataJson: String,
         idempotencyKey: String = UUID.randomUUID().toString(),
+        onUploadProgress: ((Long, Long) -> Unit)? = null,
     ): String {
         if (photos.size !in 2..5) {
             throw RoomReconException(
@@ -103,6 +162,7 @@ class RoomReconClient(
                 headers = headers,
                 body = bodyBytes,
                 contentType = "multipart/form-data; boundary=$boundary",
+                onBodyProgress = onUploadProgress,
             ),
         )
         if (response.statusCode !in 200..299) {
@@ -263,14 +323,33 @@ class HttpUrlConnectionTransport(
         return try {
             request.body?.let { body ->
                 conn.doOutput = true
-                conn.outputStream.use { it.write(body) }
+                // Without a fixed length the whole body is buffered first and progress means nothing.
+                conn.setFixedLengthStreamingMode(body.size)
+                conn.outputStream.use { out ->
+                    var sent = 0
+                    while (sent < body.size) {
+                        val count = minOf(UPLOAD_CHUNK_BYTES, body.size - sent)
+                        out.write(body, sent, count)
+                        sent += count
+                        request.onBodyProgress?.invoke(sent.toLong(), body.size.toLong())
+                    }
+                }
             }
-            val code = conn.responseCode
+            // Some JVMs throw here for a 401 to a streamed upload instead of returning the code.
+            val code = try {
+                conn.responseCode
+            } catch (e: HttpRetryException) {
+                e.responseCode()
+            }
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
             ReconHttpResponse(code, text)
         } finally {
             conn.disconnect()
         }
+    }
+
+    private companion object {
+        const val UPLOAD_CHUNK_BYTES = 32 * 1024
     }
 }

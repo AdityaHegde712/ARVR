@@ -20,6 +20,7 @@ import com.arvr.app.room.Review
 import com.arvr.app.room.RoomLayout
 import com.arvr.app.room.RoomProposal
 import com.arvr.app.room.RoomStorage
+import com.arvr.app.room.RoomValidator
 import com.arvr.app.room.ScaleEvidence
 import com.arvr.app.room.Source
 import com.arvr.app.room.SweptFitEvaluator
@@ -388,37 +389,49 @@ class RoomEditorState(
 
     /**
      * Merges a backend [RoomProposal] without ever overwriting [Review.CONFIRMED] elements.
+     *
+     * Corners, walls and openings form one shell in the scan's own coordinates, and every scan reuses
+     * the same IDs, so a shell is replaced as a whole or not at all.
+     *
+     * Returns false and keeps the current room if the result would be invalid, because [RoomStorage]
+     * refuses to reload an invalid room.
      */
-    fun mergeProposal(proposal: RoomProposal) {
+    fun mergeProposal(proposal: RoomProposal): Boolean {
         val current = layout
 
         val anyWallConfirmed = current.walls.any { it.evidence.review == Review.CONFIRMED }
-        val wallsReplaced = !anyWallConfirmed && proposal.proposedWalls.isNotEmpty()
-        val nextWalls = if (wallsReplaced) {
-            // Preserve open-side rooms (e.g., 3 walls) instead of retaining stale unconfirmed walls.
-            proposal.proposedWalls
-        } else {
+        val ring = proposal.proposedCorners.ifEmpty { current.corners }
+        val ringIds = ring.map { it.id }.toSet()
+        val shellReplaced = !anyWallConfirmed && ring.size >= 3 &&
+            (proposal.proposedCorners.isNotEmpty() || proposal.proposedWalls.isNotEmpty()) &&
+            proposal.proposedWalls.all { it.startCornerId in ringIds && it.endCornerId in ringIds }
+
+        val nextCorners = if (shellReplaced) ring else current.corners
+        // Preserve open-side rooms (e.g., 3 walls) instead of retaining stale unconfirmed walls.
+        val nextWalls = if (shellReplaced) proposal.proposedWalls else current.walls
+        val wallIds = nextWalls.map { it.id }.toSet()
+        val nextOpenings = if (shellReplaced) {
             mergeByIdPreservingConfirmed(
-                existing = current.walls,
-                proposed = proposal.proposedWalls,
+                existing = current.openings.filter { it.evidence.review == Review.CONFIRMED && it.wallId in wallIds },
+                proposed = proposal.proposedOpenings,
                 idOf = { it.id },
                 isConfirmed = { it.evidence.review == Review.CONFIRMED },
             )
+        } else {
+            current.openings
         }
 
-        val nextOpenings = mergeByIdPreservingConfirmed(
-            existing = current.openings,
-            proposed = proposal.proposedOpenings,
-            idOf = { it.id },
-            isConfirmed = { it.evidence.review == Review.CONFIRMED },
-        )
-
-        val nextObstacles = mergeByIdPreservingConfirmed(
-            existing = current.obstacles,
-            proposed = proposal.proposedObstacles,
-            idOf = { it.id },
-            isConfirmed = { it.evidence.review == Review.CONFIRMED },
-        )
+        // Suggestions from an earlier scan do not carry over into the next one.
+        val nextObstacles = if (shellReplaced || proposal.proposedObstacles.isNotEmpty()) {
+            mergeByIdPreservingConfirmed(
+                existing = current.obstacles.filter { it.evidence.review == Review.CONFIRMED },
+                proposed = proposal.proposedObstacles,
+                idOf = { it.id },
+                isConfirmed = { it.evidence.review == Review.CONFIRMED },
+            )
+        } else {
+            current.obstacles
+        }
 
         val nextCeiling = if (current.ceilingHeight.evidence.review == Review.CONFIRMED) {
             current.ceilingHeight
@@ -426,37 +439,30 @@ class RoomEditorState(
             proposal.ceilingHeight ?: current.ceilingHeight
         }
 
-        // Only replace corners if no wall is confirmed and proposal supplies a full outer ring.
-        val cornersReplaced = !anyWallConfirmed && proposal.proposedCorners.size >= 3
-        val nextCorners = if (cornersReplaced) {
-            proposal.proposedCorners
-        } else {
-            current.corners
-        }
-
-        val nextScale = if (cornersReplaced || wallsReplaced) ScaleEvidence() else current.scale
+        val nextScale = if (shellReplaced) ScaleEvidence() else current.scale
 
         val nextObservedFloor = if (proposal.proposedObservedFloor.isNotEmpty()) {
             proposal.proposedObservedFloor
-        } else if (cornersReplaced) {
+        } else if (shellReplaced) {
             emptyList()
         } else {
             current.observedFloor
         }
 
-        commit(
-            current.copy(
-                revision = current.revision + 1L,
-                corners = nextCorners,
-                walls = nextWalls,
-                ceilingHeight = nextCeiling,
-                openings = nextOpenings,
-                obstacles = nextObstacles,
-                observedFloor = nextObservedFloor,
-                scale = nextScale,
-                reconstruction = proposal.reconstruction,
-            ),
+        val next = current.copy(
+            revision = current.revision + 1L,
+            corners = nextCorners,
+            walls = nextWalls,
+            ceilingHeight = nextCeiling,
+            openings = nextOpenings,
+            obstacles = nextObstacles,
+            observedFloor = nextObservedFloor,
+            scale = nextScale,
+            reconstruction = proposal.reconstruction,
         )
+        if (!RoomValidator.validate(next).isValid) return false
+        commit(next)
+        return true
     }
 
     private fun <T> mergeByIdPreservingConfirmed(
@@ -584,7 +590,22 @@ class RoomEditorState(
         }
 
         /**
-         * Loads a persisted room from [file] if valid, otherwise falls back to [createDefaultRectRoom].
+         * The room shown before the user measures or scans anything. Nobody measured it, so it is only
+         * PROPOSED. Marked CONFIRMED, it would block the first scan from replacing it.
+         */
+        fun createPlaceholderRoom(): RoomLayout {
+            val room = createDefaultRectRoom()
+            val guess = Evidence(Source.MODEL_INFERRED, Review.PROPOSED)
+            return room.copy(
+                walls = room.walls.map { it.copy(evidence = guess) },
+                openings = room.openings.map { it.copy(evidence = guess) },
+                ceilingHeight = room.ceilingHeight.copy(evidence = guess),
+                scale = ScaleEvidence(),
+            )
+        }
+
+        /**
+         * Loads a persisted room from [file] if valid, otherwise falls back to [createPlaceholderRoom].
          */
         fun loadFromFileOrDefault(
             file: File,
@@ -597,7 +618,7 @@ class RoomEditorState(
                 null
             }
             return RoomEditorState(
-                initialLayout = loaded ?: createDefaultRectRoom(),
+                initialLayout = loaded ?: createPlaceholderRoom(),
                 evaluator = evaluator,
                 onCommit = { updated ->
                     runCatching { storage.save(updated, file) }
