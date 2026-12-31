@@ -139,12 +139,6 @@ class RoomEditorState(
             )
         }
 
-        val observedFloor = if (current.observedFloor.isNotEmpty()) {
-            listOf(Polygon(corners))
-        } else {
-            emptyList()
-        }
-
         commit(
             current.copy(
                 revision = current.revision + 1L,
@@ -152,7 +146,7 @@ class RoomEditorState(
                 walls = walls,
                 ceilingHeight = Measured(h, confirmedEvidence),
                 openings = openings,
-                observedFloor = observedFloor,
+                observedFloor = emptyList(),
                 scale = scale,
             ),
         )
@@ -188,6 +182,7 @@ class RoomEditorState(
             current.copy(
                 revision = current.revision + 1L,
                 obstacles = current.obstacles.filterNot { it.id == obstacleId },
+                observedFloor = emptyList(),
             ),
         )
         if (selectedObstacleId == obstacleId) {
@@ -229,12 +224,14 @@ class RoomEditorState(
         val nextWalls = current.walls.filter { it.evidence.review == Review.CONFIRMED }
         val nextOpenings = current.openings.filter { it.evidence.review == Review.CONFIRMED }
         val nextObstacles = current.obstacles.filter { it.evidence.review == Review.CONFIRMED }
+        val removedObstacle = nextObstacles.size != current.obstacles.size
         commit(
             current.copy(
                 revision = current.revision + 1L,
                 walls = nextWalls,
                 openings = nextOpenings,
                 obstacles = nextObstacles,
+                observedFloor = if (removedObstacle) emptyList() else current.observedFloor,
             ),
         )
         syncSelection()
@@ -396,7 +393,8 @@ class RoomEditorState(
         val current = layout
 
         val anyWallConfirmed = current.walls.any { it.evidence.review == Review.CONFIRMED }
-        val nextWalls = if (!anyWallConfirmed && proposal.proposedWalls.isNotEmpty()) {
+        val wallsReplaced = !anyWallConfirmed && proposal.proposedWalls.isNotEmpty()
+        val nextWalls = if (wallsReplaced) {
             // Preserve open-side rooms (e.g., 3 walls) instead of retaining stale unconfirmed walls.
             proposal.proposedWalls
         } else {
@@ -429,14 +427,19 @@ class RoomEditorState(
         }
 
         // Only replace corners if no wall is confirmed and proposal supplies a full outer ring.
-        val nextCorners = if (!anyWallConfirmed && proposal.proposedCorners.size >= 3) {
+        val cornersReplaced = !anyWallConfirmed && proposal.proposedCorners.size >= 3
+        val nextCorners = if (cornersReplaced) {
             proposal.proposedCorners
         } else {
             current.corners
         }
 
+        val nextScale = if (cornersReplaced || wallsReplaced) ScaleEvidence() else current.scale
+
         val nextObservedFloor = if (proposal.proposedObservedFloor.isNotEmpty()) {
-            current.observedFloor + proposal.proposedObservedFloor
+            proposal.proposedObservedFloor
+        } else if (cornersReplaced) {
+            emptyList()
         } else {
             current.observedFloor
         }
@@ -450,6 +453,7 @@ class RoomEditorState(
                 openings = nextOpenings,
                 obstacles = nextObstacles,
                 observedFloor = nextObservedFloor,
+                scale = nextScale,
                 reconstruction = proposal.reconstruction,
             ),
         )
@@ -582,7 +586,11 @@ class RoomEditorState(
         /**
          * Loads a persisted room from [file] if valid, otherwise falls back to [createDefaultRectRoom].
          */
-        fun loadFromFileOrDefault(file: File, storage: RoomStorage = RoomStorage()): RoomEditorState {
+        fun loadFromFileOrDefault(
+            file: File,
+            storage: RoomStorage = RoomStorage(),
+            evaluator: SweptFitEvaluator = SweptFitEvaluator(clearEnabled = false),
+        ): RoomEditorState {
             val loaded = if (file.exists()) {
                 runCatching { storage.load(file) }.getOrNull()
             } else {
@@ -590,6 +598,7 @@ class RoomEditorState(
             }
             return RoomEditorState(
                 initialLayout = loaded ?: createDefaultRectRoom(),
+                evaluator = evaluator,
                 onCommit = { updated ->
                     runCatching { storage.save(updated, file) }
                 },

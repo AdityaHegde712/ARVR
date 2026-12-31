@@ -212,4 +212,122 @@ class RoomEditorStateTest {
         assertEquals(1, state.proposedCount)
         assertEquals(Review.PROPOSED, state.layout.obstacles.first { it.id == "obs-p" }.evidence.review)
     }
+
+    @Test
+    fun `updateRoomDimensions clears previously attested observedFloor`() {
+        val state = RoomEditorState()
+        state.attestFullFloorObserved(true)
+        assertTrue(state.layout.observedFloor.isNotEmpty())
+
+        state.updateRoomDimensions(widthM = 5f, lengthM = 4f, heightM = 2.6f, doorWidthM = 0.9f, checkLengthM = 4f)
+        assertTrue(state.layout.observedFloor.isEmpty())
+    }
+
+    @Test
+    fun `removeObstacle clears observedFloor`() {
+        val state = RoomEditorState()
+        state.addObstacle(
+            Obstacle(
+                id = "bed-rm",
+                label = "Bed",
+                centerX = 2.0f,
+                centerZ = -1.5f,
+                yawDeg = 0f,
+                widthM = 1.2f,
+                depthM = 1.8f,
+                bottomM = 0f,
+                topM = 0.6f,
+                evidence = Evidence(Source.USER_MEASURED, Review.CONFIRMED, 0.01f),
+            ),
+        )
+        state.attestFullFloorObserved(true)
+        assertTrue(state.layout.observedFloor.isNotEmpty())
+
+        state.removeObstacle("bed-rm")
+        assertTrue(state.layout.observedFloor.isEmpty())
+    }
+
+    @Test
+    fun `clearAllProposed clears observedFloor when removing a proposed obstacle`() {
+        val state = RoomEditorState()
+        state.addObstacle(
+            Obstacle(
+                id = "obs-prop-rm",
+                label = "Proposed Table",
+                centerX = 2.0f,
+                centerZ = -1.5f,
+                yawDeg = 0f,
+                widthM = 0.8f,
+                depthM = 0.8f,
+                bottomM = 0f,
+                topM = 0.7f,
+                evidence = Evidence(Source.PHOTO_OBSERVED, Review.PROPOSED, 0.1f),
+            ),
+        )
+        state.attestFullFloorObserved(true)
+        assertTrue(state.layout.observedFloor.isNotEmpty())
+
+        state.clearAllProposed()
+        assertTrue(state.layout.obstacles.isEmpty())
+        assertTrue(state.layout.observedFloor.isEmpty())
+    }
+
+    @Test
+    fun `mergeProposal replacing corners clears stale scale and stale observedFloor`() {
+        val base = RoomEditorState.createDefaultRectRoom(4f, 3f, 2.6f, doorWidthM = null, checkLengthM = 3f)
+        val unconfirmedWalls = base.walls.map { it.copy(evidence = Evidence(Source.PHOTO_OBSERVED, Review.PROPOSED, 0.1f)) }
+        val state = RoomEditorState(initialLayout = base.copy(walls = unconfirmedWalls))
+        state.attestFullFloorObserved(true)
+        assertNotNull(state.layout.scale.verification)
+        assertTrue(state.layout.observedFloor.isNotEmpty())
+
+        val newCorners = listOf(
+            com.arvr.app.room.Corner("n0", 0f, 0f),
+            com.arvr.app.room.Corner("n1", 5f, 0f),
+            com.arvr.app.room.Corner("n2", 5f, -4f),
+            com.arvr.app.room.Corner("n3", 0f, -4f),
+        )
+        state.mergeProposal(
+            RoomProposal(
+                baseRevision = state.layout.revision,
+                reconstruction = ReconstructionRef("j-new", "abc", "mapanything", "v1", "sha"),
+                proposedCorners = newCorners,
+            ),
+        )
+
+        assertEquals(newCorners, state.layout.corners)
+        assertTrue(state.layout.observedFloor.isEmpty())
+        assertEquals(null, state.layout.scale.calibration)
+        assertEquals(null, state.layout.scale.verification)
+        assertEquals(null, state.layout.scale.verificationErrorM)
+    }
+
+    @Test
+    fun `acceptAllProposals on obstacle with null uncertaintyM still yields CAUTION`() {
+        val state = RoomEditorState(
+            initialLayout = RoomEditorState.createDefaultRectRoom(4f, 3f, 2.6f, doorWidthM = null, checkLengthM = 3f),
+        )
+        state.attestFullFloorObserved(true)
+        state.addObstacle(
+            Obstacle(
+                id = "obs-null",
+                label = "Unknown Depth Box",
+                centerX = 3.2f,
+                centerZ = -2.2f,
+                yawDeg = 0f,
+                widthM = 0.4f,
+                depthM = 0.4f,
+                bottomM = 0f,
+                topM = 0.6f,
+                evidence = Evidence(Source.PHOTO_OBSERVED, Review.PROPOSED, uncertaintyM = null),
+            ),
+        )
+        val p = state.placeModel(chairModel, chairBounds, "sha-1", x = 1.0f, z = -1.0f)
+
+        state.acceptAllProposals()
+        val obs = state.layout.obstacles.first { it.id == "obs-null" }
+        assertEquals(Review.CONFIRMED, obs.evidence.review)
+        assertEquals(null, obs.evidence.uncertaintyM)
+        assertEquals(FitVerdict.CAUTION, state.fitResults[p.id]?.verdict)
+    }
 }

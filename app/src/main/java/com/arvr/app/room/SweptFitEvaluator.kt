@@ -20,6 +20,7 @@ import kotlin.math.sin
  */
 class SweptFitEvaluator(
     private val baseClearanceM: Double = DEFAULT_CLEARANCE_M,
+    private val clearEnabled: Boolean = true,
 ) : FitEvaluator {
 
     override fun evaluate(layout: RoomLayout, candidate: Placement): FitResult =
@@ -53,6 +54,7 @@ class SweptFitEvaluator(
 
         // 1. Floor polygon containment (start & end) and wall edge intersection (swept).
         checkRoomWallsAndContainment(layout, motion, effectiveMargin, blockReasons, cautionReasons)
+        checkWallAndCeilingEvidence(layout, cautionReasons)
 
         // 2. Observed floor coverage (empty = CAUTION, never assumed free).
         checkObservedFloor(layout, motion, cautionReasons)
@@ -63,7 +65,15 @@ class SweptFitEvaluator(
                 continue
             }
             val obsBox = obstacleToObb(obstacle)
-            val obsUncertainty = obstacle.evidence.uncertaintyM?.toDouble() ?: 0.0
+            val rawUncertainty = obstacle.evidence.uncertaintyM
+            val obsUncertainty = if (rawUncertainty != null && rawUncertainty.isFinite() && rawUncertainty >= 0f) {
+                rawUncertainty.toDouble()
+            } else {
+                cautionReasons.add(
+                    "Obstacle '${obstacle.label}' (${obstacle.id}) has unknown metric uncertainty.",
+                )
+                0.0
+            }
             val isConfirmed = obstacle.evidence.review == Review.CONFIRMED
 
             val hardHit = testSweepAgainstObb(motion, obsBox, obsUncertainty)
@@ -125,7 +135,31 @@ class SweptFitEvaluator(
         return when {
             blockReasons.isNotEmpty() -> FitResult(FitVerdict.BLOCKED, blockReasons + cautionReasons)
             cautionReasons.isNotEmpty() -> FitResult(FitVerdict.CAUTION, cautionReasons)
+            !clearEnabled -> FitResult(FitVerdict.CAUTION, listOf(CLEAR_DISABLED_REASON))
             else -> FitResult(FitVerdict.CLEAR, listOf(DELIVERY_PATH_UNCHECKED))
+        }
+    }
+
+    private fun checkWallAndCeilingEvidence(
+        layout: RoomLayout,
+        cautionReasons: MutableList<String>,
+    ) {
+        for (wall in layout.walls) {
+            if (wall.evidence.review != Review.CONFIRMED) {
+                cautionReasons.add("Wall '${wall.id}' is not confirmed.")
+            }
+            val u = wall.evidence.uncertaintyM
+            if (u == null || !u.isFinite() || u < 0f) {
+                cautionReasons.add("Wall '${wall.id}' has unknown metric uncertainty.")
+            }
+        }
+        val ceilingEv = layout.ceilingHeight.evidence
+        if (ceilingEv.review != Review.CONFIRMED) {
+            cautionReasons.add("Ceiling height is not confirmed.")
+        }
+        val cu = ceilingEv.uncertaintyM
+        if (cu == null || !cu.isFinite() || cu < 0f) {
+            cautionReasons.add("Ceiling height has unknown metric uncertainty.")
         }
     }
 
@@ -771,6 +805,7 @@ class SweptFitEvaluator(
         const val OBSERVED_FLOOR_GRID_STEP_M: Double = 0.05
         const val MAX_OBSERVED_FLOOR_TIME_STEPS: Int = 200
         const val DELIVERY_PATH_UNCHECKED: String = "Delivery path unchecked."
+        const val CLEAR_DISABLED_REASON: String = "CLEAR verdicts are disabled pending validation."
         private const val EPS = 1e-9
     }
 }

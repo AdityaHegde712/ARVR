@@ -355,6 +355,69 @@ class SweptFitEvaluatorTest {
         assertEquals(FitVerdict.CLEAR, result.verdict, "Expected CLEAR for seamless tiled floor, got: ${result.reasons}")
     }
 
+    @Test
+    fun `clearEnabled false downgrades otherwise CLEAR placement to CAUTION`() {
+        val lockedEvaluator = SweptFitEvaluator(clearEnabled = false)
+        val room = verifiedEmptyRoom()
+        val chair = boxPlacement("chair-1", x = 2.0f, z = -1.5f, halfX = 0.25f, halfZ = 0.25f, height = 0.8f)
+
+        val result = lockedEvaluator.evaluate(room, chair)
+        assertEquals(FitVerdict.CAUTION, result.verdict)
+        assertTrue(result.reasons.any { it.contains("CLEAR verdicts are disabled pending validation") })
+    }
+
+    @Test
+    fun `obstacle with null uncertaintyM returns CAUTION when clear and BLOCKED when colliding`() {
+        val room = verifiedEmptyRoom().copy(
+            obstacles = listOf(
+                Obstacle(
+                    id = "obs-null-unc",
+                    label = "Shelf",
+                    centerX = 3.2f,
+                    centerZ = -1.5f,
+                    yawDeg = 0f,
+                    widthM = 0.4f,
+                    depthM = 0.4f,
+                    bottomM = 0f,
+                    topM = 1.0f,
+                    evidence = Evidence(Source.USER_MEASURED, Review.CONFIRMED, uncertaintyM = null),
+                ),
+            ),
+        )
+        val farChair = boxPlacement("chair-far", x = 1.0f, z = -1.5f, halfX = 0.2f, halfZ = 0.2f, height = 0.8f)
+        val farResult = evaluator.evaluate(room, farChair)
+        assertEquals(FitVerdict.CAUTION, farResult.verdict)
+        assertTrue(farResult.reasons.any { it.contains("unknown metric uncertainty", ignoreCase = true) })
+
+        val hittingChair = boxPlacement("chair-hit", x = 3.2f, z = -1.5f, halfX = 0.2f, halfZ = 0.2f, height = 0.8f)
+        val hitResult = evaluator.evaluate(room, hittingChair)
+        assertEquals(FitVerdict.BLOCKED, hitResult.verdict)
+    }
+
+    @Test
+    fun `wall with null uncertaintyM or PROPOSED review returns CAUTION`() {
+        val chair = boxPlacement("chair-1", x = 2.0f, z = -1.5f, halfX = 0.25f, halfZ = 0.25f, height = 0.8f)
+
+        val base = verifiedEmptyRoom()
+        val nullUncWallRoom = base.copy(
+            walls = base.walls.mapIndexed { idx, w ->
+                if (idx == 0) w.copy(evidence = w.evidence.copy(uncertaintyM = null)) else w
+            },
+        )
+        val nullUncResult = evaluator.evaluate(nullUncWallRoom, chair)
+        assertEquals(FitVerdict.CAUTION, nullUncResult.verdict)
+        assertTrue(nullUncResult.reasons.any { it.contains("unknown metric uncertainty", ignoreCase = true) })
+
+        val proposedWallRoom = base.copy(
+            walls = base.walls.mapIndexed { idx, w ->
+                if (idx == 0) w.copy(evidence = w.evidence.copy(review = Review.PROPOSED)) else w
+            },
+        )
+        val proposedResult = evaluator.evaluate(proposedWallRoom, chair)
+        assertEquals(FitVerdict.CAUTION, proposedResult.verdict)
+        assertTrue(proposedResult.reasons.any { it.contains("not confirmed", ignoreCase = true) })
+    }
+
     private fun verifiedEmptyRoom(
         width: Float = 4f,
         depth: Float = 3f,
