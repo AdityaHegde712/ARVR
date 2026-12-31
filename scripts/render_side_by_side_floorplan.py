@@ -9,6 +9,7 @@ overlays align pixel-for-pixel with the generated semantic panel.
 
 import sys
 import json
+import argparse
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "services" / "room-recon"))
 
 from recon.geometry import align_frame, lowest_floor_plane  # noqa: E402
+from recon.detector import TorchvisionMaskRcnnDetector  # noqa: E402
 from recon.pipeline import MapAnythingRunner, prediction_mask, reconstruct  # noqa: E402
 
 
@@ -73,11 +75,14 @@ def _draw_overlays(
             to_px(*(c + hw * ax_x + hd * ax_z)),
             to_px(*(c - hw * ax_x + hd * ax_z)),
         ]
-        draw.polygon(corners, fill=(255, 110, 40, 55), outline=(255, 130, 50, 255))
+        color = tuple(bytes.fromhex(obs.colorHex[1:])) if obs.colorHex else (255, 130, 50)
+        draw.polygon(corners, fill=(*color, 55), outline=(*color, 255))
         for i in range(4):
-            draw.line((corners[i], corners[(i + 1) % 4]), fill=(255, 130, 50, 255), width=2)
+            draw.line((corners[i], corners[(i + 1) % 4]), fill=(*color, 255), width=2)
         cx, cy = to_px(obs.centerX, obs.centerZ)
-        draw.text((cx - 26, cy - 6), f"{obs.label}\n{obs.widthM:.2f}x{obs.depthM:.2f}m", fill=(255, 225, 190))
+        label = f"{obs.label} ({obs.category})" if obs.category else obs.label
+        draw.rectangle((cx - 32, cy - 7, cx - 26, cy - 1), fill=(*color, 255))
+        draw.text((cx - 24, cy - 6), f"{label}\n{obs.widthM:.2f}x{obs.depthM:.2f}m", fill=(255, 255, 255), stroke_width=1, stroke_fill=(0, 0, 0))
 
     # Proposed Manhattan walls (blue)
     corner_map = {c.id: (c.x, c.z) for c in proposal.proposedCorners}
@@ -101,7 +106,8 @@ def _draw_overlays(
     draw.text((x_offset + 40, 23), "Blue: proposed walls   Orange: proposed obstacles   Yellow: camera", fill=(210, 210, 210, 220))
 
 
-def render_room_pair(name: str, photo_dir: Path, out_dir: Path, runner: MapAnythingRunner) -> Path:
+def render_room_pair(name: str, photo_dir: Path, out_dir: Path, runner: MapAnythingRunner,
+                     detector=None, flat: bool = False) -> Path:
     photos = sorted(p for p in photo_dir.iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png"})
     captured = {}
 
@@ -111,12 +117,12 @@ def render_room_pair(name: str, photo_dir: Path, out_dir: Path, runner: MapAnyth
             captured["preds"] = preds
             return preds, mets
 
-    room_out = out_dir / name
+    room_out = out_dir if flat else out_dir / name
     room_out.mkdir(parents=True, exist_ok=True)
     measurement = ROOT / "data" / ("room1" if name == "room_1_5" else "room2") / "measurements.json"
     metadata = json.loads(measurement.read_text(encoding="utf-8"))
     metadata.update({"jobId": name, "baseRevision": 0, "datasetRole": "development"})
-    proposal, metrics = reconstruct(photos, metadata, CapturingRunner(), preview=room_out / "preview.png")
+    proposal, metrics = reconstruct(photos, metadata, CapturingRunner(), preview=room_out / "preview.png", detector=detector)
     (room_out / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8", newline="\n")
     (room_out / "room_proposal.json").write_text(proposal.model_dump_json(indent=2), encoding="utf-8", newline="\n")
 
@@ -197,10 +203,21 @@ def render_room_pair(name: str, photo_dir: Path, out_dir: Path, runner: MapAnyth
 
 
 def main() -> None:
-    out_dir = ROOT / "benchmark_out" / "room_eval" / "m7_side_by_side"
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--detect", action="store_true")
+    parser.add_argument("--allow-download", action="store_true")
+    parser.add_argument("--weights-dir", type=Path)
+    parser.add_argument("--room", choices=("room_1_5", "room_2_5"))
+    parser.add_argument("--out-dir", type=Path, default=ROOT / "benchmark_out" / "room_eval" / "m7_side_by_side")
+    parser.add_argument("--flat", action="store_true")
+    args = parser.parse_args()
+    if args.flat and not args.room:
+        parser.error("--flat requires --room")
+    detector = TorchvisionMaskRcnnDetector(allow_download=args.allow_download, weights_dir=args.weights_dir) if args.detect else None
     runner = MapAnythingRunner(warm_runs=0)
-    render_room_pair("room_1_5", ROOT / "benchmark_out" / "virtual_room" / "room_1", out_dir, runner)
-    render_room_pair("room_2_5", ROOT / "benchmark_out" / "virtual_room" / "room_2", out_dir, runner)
+    for name, folder in (("room_1_5", "room_1"), ("room_2_5", "room_2")):
+        if args.room is None or args.room == name:
+            render_room_pair(name, ROOT / "benchmark_out" / "virtual_room" / folder, args.out_dir, runner, detector, args.flat)
 
 
 if __name__ == "__main__":

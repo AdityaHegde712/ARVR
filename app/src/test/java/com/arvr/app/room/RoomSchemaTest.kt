@@ -47,4 +47,31 @@ class RoomSchemaTest {
 
         assertEquals(proposal, decoded)
     }
+
+    @Test
+    fun `round trips Obstacle appearance disposition and RoomLayout unknownPatches`() {
+        val base = RoomFixtures.validRectangularRoom()
+        val updated = base.copy(
+            obstacles = listOf(
+                base.obstacles.first().copy(
+                    category = ObstacleCategory.BED,
+                    colorHex = "#A47E56",
+                    disposition = ObstacleDisposition.PLANNED_REMOVAL,
+                ),
+            ),
+            unknownPatches = listOf(
+                Polygon(
+                    listOf(
+                        Corner("u0", 1f, -1f),
+                        Corner("u1", 2f, -1f),
+                        Corner("u2", 2f, -2f),
+                        Corner("u3", 1f, -2f),
+                    ),
+                ),
+            ),
+        )
+        val encoded = RoomStorage.defaultJson.encodeToString(RoomLayout.serializer(), updated)
+        val decoded = RoomStorage.defaultJson.decodeFromString(RoomLayout.serializer(), encoded)
+        assertEquals(updated, decoded)
+    }
 }

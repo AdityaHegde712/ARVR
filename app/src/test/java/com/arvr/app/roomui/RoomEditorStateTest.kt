@@ -414,4 +414,128 @@ class RoomEditorStateTest {
         assertEquals(false, state.mergeProposal(crossed))
         assertEquals(before, state.layout)
     }
+
+    @Test
+    fun `toggleHideObstacle leaves revision and FitVerdict unchanged`() {
+        val state = RoomEditorState(
+            initialLayout = RoomEditorState.createDefaultRectRoom(4f, 3f, 2.6f, doorWidthM = null, checkLengthM = 3f),
+        )
+        state.attestFullFloorObserved(true)
+        state.addObstacle(
+            Obstacle(
+                id = "obs-hide",
+                label = "Cabinet",
+                centerX = 2.0f,
+                centerZ = -1.5f,
+                yawDeg = 0f,
+                widthM = 0.8f,
+                depthM = 0.8f,
+                bottomM = 0f,
+                topM = 1.0f,
+                evidence = Evidence(Source.USER_MEASURED, Review.CONFIRMED, 0.01f),
+            ),
+        )
+        val p = state.placeModel(chairModel, chairBounds, "sha-1", x = 2.0f, z = -1.5f)
+        val revBefore = state.layout.revision
+        val verdictBefore = state.fitResults[p.id]?.verdict
+        assertEquals(FitVerdict.BLOCKED, verdictBefore)
+
+        state.toggleHideObstacle("obs-hide")
+        assertTrue(state.isObstacleHidden("obs-hide"))
+        assertEquals(revBefore, state.layout.revision)
+        assertEquals(verdictBefore, state.fitResults[p.id]?.verdict)
+
+        state.unhideAllObstacles()
+        assertFalse(state.isObstacleHidden("obs-hide"))
+    }
+
+    @Test
+    fun `setObstacleDisposition PLANNED_REMOVAL is undoable and turns BLOCKED into CAUTION`() {
+        val state = RoomEditorState(
+            initialLayout = RoomEditorState.createDefaultRectRoom(4f, 3f, 2.6f, doorWidthM = null, checkLengthM = 3f),
+        )
+        state.attestFullFloorObserved(true)
+        state.addObstacle(
+            Obstacle(
+                id = "obs-plan",
+                label = "Old Desk",
+                centerX = 2.0f,
+                centerZ = -1.5f,
+                yawDeg = 0f,
+                widthM = 1.0f,
+                depthM = 0.8f,
+                bottomM = 0f,
+                topM = 0.75f,
+                evidence = Evidence(Source.USER_MEASURED, Review.CONFIRMED, 0.01f),
+            ),
+        )
+        val p = state.placeModel(chairModel, chairBounds, "sha-1", x = 2.0f, z = -1.5f)
+        assertEquals(FitVerdict.BLOCKED, state.fitResults[p.id]?.verdict)
+
+        state.setObstacleDisposition("obs-plan", com.arvr.app.room.ObstacleDisposition.PLANNED_REMOVAL)
+        assertEquals(FitVerdict.CAUTION, state.fitResults[p.id]?.verdict)
+        assertTrue(state.fitResults[p.id]!!.reasons.any { it.contains("Requires removing", ignoreCase = true) })
+
+        assertTrue(state.undo())
+        assertEquals(FitVerdict.BLOCKED, state.fitResults[p.id]?.verdict)
+    }
+
+    @Test
+    fun `markObstacleGone adds inflated footprint to unknownPatches and is undoable`() {
+        val state = RoomEditorState(
+            initialLayout = RoomEditorState.createDefaultRectRoom(4f, 3f, 2.6f, doorWidthM = null, checkLengthM = 3f),
+        )
+        state.attestFullFloorObserved(true)
+        state.addObstacle(
+            Obstacle(
+                id = "obs-gone",
+                label = "Removed Shelf",
+                centerX = 2.0f,
+                centerZ = -1.5f,
+                yawDeg = 0f,
+                widthM = 1.0f,
+                depthM = 0.6f,
+                bottomM = 0f,
+                topM = 1.2f,
+                evidence = Evidence(Source.USER_MEASURED, Review.CONFIRMED, 0.05f),
+            ),
+        )
+        val p = state.placeModel(chairModel, chairBounds, "sha-1", x = 2.0f, z = -1.5f)
+
+        state.markObstacleGone("obs-gone")
+        assertTrue(state.layout.obstacles.none { it.id == "obs-gone" })
+        assertEquals(1, state.layout.unknownPatches.size)
+        val patch = state.layout.unknownPatches.first()
+        val width = patch.vertices.maxOf { it.x } - patch.vertices.minOf { it.x }
+        assertTrue(width > 1.09f, "Expected inflated width >= 1.10m, got $width")
+        assertEquals(FitVerdict.CAUTION, state.fitResults[p.id]?.verdict)
+
+        assertTrue(state.undo())
+        assertTrue(state.layout.obstacles.any { it.id == "obs-gone" })
+        assertTrue(state.layout.unknownPatches.isEmpty())
+    }
+
+    @Test
+    fun `updateObstacleAppearance updates category and colorHex`() {
+        val state = RoomEditorState()
+        state.addObstacle(
+            Obstacle(
+                id = "obs-style",
+                label = "Bed",
+                centerX = 2.0f,
+                centerZ = -1.5f,
+                yawDeg = 0f,
+                widthM = 1.6f,
+                depthM = 2.0f,
+                bottomM = 0f,
+                topM = 0.6f,
+                evidence = Evidence(Source.USER_MEASURED, Review.CONFIRMED, 0.01f),
+            ),
+        )
+
+        state.updateObstacleAppearance("obs-style", com.arvr.app.room.ObstacleCategory.BED, "#A47E56")
+        val updated = state.layout.obstacles.first { it.id == "obs-style" }
+        assertEquals(com.arvr.app.room.ObstacleCategory.BED, updated.category)
+        assertEquals("#A47E56", updated.colorHex)
+    }
 }

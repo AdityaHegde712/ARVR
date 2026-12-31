@@ -2,8 +2,10 @@ package com.arvr.app.roomui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,10 +14,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,11 +54,14 @@ import com.arvr.app.model.RemoteMarketplaceModelProvider
 import com.arvr.app.model.modelCredits
 import com.arvr.app.room.FitVerdict
 import com.arvr.app.room.Obstacle
+import com.arvr.app.room.ObstacleCategory
+import com.arvr.app.room.ObstacleDisposition
 import com.arvr.app.room.OpeningKind
 import com.arvr.app.room.Placement
 import com.arvr.app.room.Review
 import com.arvr.app.room.RoomCutaway
 import com.arvr.app.room.RoomLayout
+import com.google.android.filament.MaterialInstance
 import com.arvr.app.ui.ModelPickerSheet
 import com.arvr.app.ui.ModelPickerState
 import com.arvr.app.ui.modelThumbnails
@@ -124,6 +134,7 @@ fun RoomViewportScreen(
     var editingObstacle by remember { mutableStateOf<Obstacle?>(null) }
     var showReconDialog by remember { mutableStateOf(false) }
     var showMinimap by remember { mutableStateOf(true) }
+    var showDispositionDialog by remember { mutableStateOf(false) }
     var pickerLoadingId by remember { mutableStateOf<String?>(null) }
     var pickerError by remember { mutableStateOf<String?>(null) }
 
@@ -158,27 +169,35 @@ fun RoomViewportScreen(
     // Cutaway wall visibility state with angle hysteresis to prevent flicker.
     val hiddenWallIds = remember { mutableStateMapOf<String, Boolean>() }
 
-    // Pre-create reusable flat materials.
+    // Pre-create reusable neutral matte Sims dollhouse materials.
     val floorMat = remember(materialLoader) {
-        materialLoader.createColorInstance(Color(0xFF2A303C), metallic = 0f, roughness = 0.9f, reflectance = 0.2f)
+        materialLoader.createColorInstance(Color(0xFF6F6A64), metallic = 0f, roughness = 0.92f, reflectance = 0.15f)
     }
     val observedFloorMat = remember(materialLoader) {
-        materialLoader.createColorInstance(Color(0xFF334155), metallic = 0f, roughness = 0.85f, reflectance = 0.2f)
+        materialLoader.createColorInstance(Color(0xFF8C7F70), metallic = 0f, roughness = 0.88f, reflectance = 0.18f)
     }
     val wallMat = remember(materialLoader) {
-        materialLoader.createColorInstance(Color(0xFFCBD5E1), metallic = 0f, roughness = 0.95f, reflectance = 0.1f)
+        materialLoader.createColorInstance(Color(0xFFEAE4DA), metallic = 0f, roughness = 0.96f, reflectance = 0.08f)
+    }
+    val baseboardMat = remember(materialLoader) {
+        materialLoader.createColorInstance(Color(0xFF57524C), metallic = 0f, roughness = 0.9f, reflectance = 0.12f)
     }
     val wallProposedMat = remember(materialLoader) {
         materialLoader.createColorInstance(Color(0xFFF59E0B).copy(alpha = 0.65f), metallic = 0f, roughness = 0.9f, reflectance = 0.1f)
     }
     val doorMat = remember(materialLoader) {
-        materialLoader.createColorInstance(Color(0xFF60A5FA), metallic = 0f, roughness = 0.6f, reflectance = 0.3f)
+        materialLoader.createColorInstance(Color(0xFF7FA6C9), metallic = 0f, roughness = 0.65f, reflectance = 0.25f)
     }
-    val obsConfirmedMat = remember(materialLoader) {
-        materialLoader.createColorInstance(Color(0xFF64748B), metallic = 0f, roughness = 0.8f, reflectance = 0.2f)
+    val unknownPatchMat = remember(materialLoader) {
+        materialLoader.createColorInstance(
+            RoomObstacleVisuals.UNKNOWN_PATCH_COLOR.copy(alpha = 0.52f),
+            metallic = 0f,
+            roughness = 0.95f,
+            reflectance = 0.1f,
+        )
     }
-    val obsProposedMat = remember(materialLoader) {
-        materialLoader.createColorInstance(Color(0xFFF59E0B), metallic = 0f, roughness = 0.8f, reflectance = 0.2f)
+    val hiddenGhostMat = remember(materialLoader) {
+        materialLoader.createColorInstance(Color(0xFFEF4444).copy(alpha = 0.28f), metallic = 0f, roughness = 0.8f, reflectance = 0.1f)
     }
     val proxyMat = remember(materialLoader) {
         materialLoader.createColorInstance(Color(0xFF94A3B8), metallic = 0f, roughness = 0.7f, reflectance = 0.2f)
@@ -188,6 +207,13 @@ fun RoomViewportScreen(
     }
     val blockedMat = remember(materialLoader) {
         materialLoader.createColorInstance(Color(0xFFEF4444), metallic = 0f, roughness = 0.6f, reflectance = 0.3f)
+    }
+    val obstacleMatCache = remember(materialLoader) { mutableStateMapOf<Int, MaterialInstance>() }
+    fun materialForColor(color: Color): MaterialInstance {
+        val key = color.hashCode()
+        return obstacleMatCache.getOrPut(key) {
+            materialLoader.createColorInstance(color, metallic = 0f, roughness = 0.86f, reflectance = 0.14f)
+        }
     }
 
     // Load GLB instances for any placed modelId not yet in cache.
@@ -270,6 +296,27 @@ fun RoomViewportScreen(
                     rotation = Float3(0f, yawDeg, 0f),
                     materialInstance = if (wall.evidence.review == Review.CONFIRMED) wallMat else wallProposedMat,
                 )
+                // Subtle matte baseboard trim for crisp floor-wall depth separation.
+                CubeNode(
+                    size = Float3(len, 0.10f, WALL_THICKNESS_M + 0.015f),
+                    position = Float3(midX, 0.05f, midZ),
+                    rotation = Float3(0f, yawDeg, 0f),
+                    materialInstance = baseboardMat,
+                )
+            }
+
+            // Unknown patches left by removed obstacles (flat muted amber-grey warning slab).
+            for (patch in layout.unknownPatches) {
+                if (patch.vertices.size < 3) continue
+                val pMinX = patch.vertices.minOf { it.x }
+                val pMaxX = patch.vertices.maxOf { it.x }
+                val pMinZ = patch.vertices.minOf { it.z }
+                val pMaxZ = patch.vertices.maxOf { it.z }
+                CubeNode(
+                    size = Float3((pMaxX - pMinX).coerceAtLeast(0.05f), 0.014f, (pMaxZ - pMinZ).coerceAtLeast(0.05f)),
+                    position = Float3(0.5f * (pMinX + pMaxX), 0.008f, 0.5f * (pMinZ + pMaxZ)),
+                    materialInstance = unknownPatchMat,
+                )
             }
 
             // Doorway/opening markers along their parent walls.
@@ -295,20 +342,40 @@ fun RoomViewportScreen(
                 )
             }
 
-            // Obstacle proxy boxes (colored distinctly for PROPOSED vs CONFIRMED).
+            // Obstacle symmetric parametric silhouettes (inside conservative collider box).
             for (obs in layout.obstacles) {
-                val h = (obs.topM - obs.bottomM).coerceAtLeast(0.05f)
-                val mat = when {
-                    obs.id == selectedObstacleId -> selectedMat
-                    obs.evidence.review == Review.CONFIRMED -> obsConfirmedMat
-                    else -> obsProposedMat
+                val isHidden = editorState.isObstacleHidden(obs.id)
+                val referencedByActiveVerdict = activeFit != null &&
+                    activeFit.verdict != FitVerdict.CLEAR &&
+                    activeFit.reasons.any { it.contains("(${obs.id})") }
+
+                if (isHidden) {
+                    if (referencedByActiveVerdict) {
+                        val h = (obs.topM - obs.bottomM).coerceAtLeast(0.05f)
+                        CubeNode(
+                            size = Float3(obs.widthM, h, obs.depthM),
+                            position = Float3(obs.centerX, obs.bottomM + h * 0.5f, obs.centerZ),
+                            rotation = Float3(0f, obs.yawDeg, 0f),
+                            materialInstance = hiddenGhostMat,
+                        )
+                    }
+                    continue
                 }
-                CubeNode(
-                    size = Float3(obs.widthM, h, obs.depthM),
-                    position = Float3(obs.centerX, obs.bottomM + h * 0.5f, obs.centerZ),
-                    rotation = Float3(0f, obs.yawDeg, 0f),
-                    materialInstance = mat,
-                )
+
+                val baseColor = if (obs.id == selectedObstacleId) {
+                    Color(0xFF38BDF8)
+                } else {
+                    RoomObstacleVisuals.resolveObstacleColor(obs)
+                }
+                for (part in RoomObstacleVisuals.silhouetteParts(obs)) {
+                    val shaded = RoomObstacleVisuals.applyShade(baseColor, part.shadeFactor)
+                    CubeNode(
+                        size = part.size,
+                        position = RoomObstacleVisuals.toWorldPosition(obs, part.localOffset),
+                        rotation = Float3(0f, obs.yawDeg, 0f),
+                        materialInstance = materialForColor(shaded),
+                    )
+                }
             }
 
             // Placed furniture models (1:1 SI metres, no scaling, embedded lights disabled).
@@ -519,6 +586,24 @@ fun RoomViewportScreen(
                 }
             }
 
+            if (editorState.hiddenObstacleIds.isNotEmpty()) {
+                Surface(
+                    color = HudBg,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.clickable {
+                        editorState.unhideAllObstacles()
+                        stateTick += 1
+                    },
+                ) {
+                    Text(
+                        text = "${editorState.hiddenObstacleIds.size} real item(s) hidden — tap to unhide all",
+                        color = Color(0xFF93C5FD),
+                        fontSize = 11.sp,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
+                    )
+                }
+            }
+
             if (layout.observedFloor.isEmpty()) {
                 Surface(color = HudBg, shape = RoundedCornerShape(8.dp)) {
                     Text(
@@ -606,6 +691,111 @@ fun RoomViewportScreen(
                     )
                 }
             } else {
+                val selectedObs = selectedObstacleId?.let { id -> layout.obstacles.find { it.id == id } }
+                if (selectedObs != null) {
+                    Surface(
+                        color = HudBg,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp)
+                            .border(1.dp, HudBorder, RoundedCornerShape(10.dp)),
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = selectedObs.label,
+                                    color = HudText,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    TextButton(
+                                        onClick = {
+                                            editorState.toggleHideObstacle(selectedObs.id)
+                                            stateTick += 1
+                                        },
+                                    ) {
+                                        Text(
+                                            if (editorState.isObstacleHidden(selectedObs.id)) "Unhide" else "Hide",
+                                            fontSize = 11.sp,
+                                            color = Color(0xFF93C5FD),
+                                        )
+                                    }
+                                    TextButton(onClick = { showDispositionDialog = true }) {
+                                        Text("Replace / remove", fontSize = 11.sp, color = Color(0xFFFCD34D))
+                                    }
+                                    TextButton(onClick = { editingObstacle = selectedObs; showObstacleDialog = true }) {
+                                        Text("Edit", fontSize = 11.sp, color = HudText)
+                                    }
+                                }
+                            }
+                            // 1-tap category shape chips
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                val cats = listOf(
+                                    "Box" to ObstacleCategory.OTHER,
+                                    "Bed" to ObstacleCategory.BED,
+                                    "Desk" to ObstacleCategory.DESK,
+                                    "Seat" to ObstacleCategory.SEAT,
+                                    "Shelf" to ObstacleCategory.STORAGE,
+                                )
+                                for ((chipLabel, cat) in cats) {
+                                    val active = selectedObs.category == cat || (cat == ObstacleCategory.OTHER && selectedObs.category == null)
+                                    Surface(
+                                        color = if (active) AccentBlue else Color(0xFF262D3B),
+                                        shape = RoundedCornerShape(6.dp),
+                                        modifier = Modifier.clickable {
+                                            editorState.updateObstacleAppearance(selectedObs.id, cat, selectedObs.colorHex)
+                                            stateTick += 1
+                                        },
+                                    ) {
+                                        Text(
+                                            text = chipLabel,
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            // 6-swatch colour override strip
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                for (swatch in RoomObstacleVisuals.COLOR_SWATCHES) {
+                                    val selected = selectedObs.colorHex.equals(swatch.hex, ignoreCase = true)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .background(swatch.color, CircleShape)
+                                            .border(
+                                                width = if (selected) 2.dp else 1.dp,
+                                                color = if (selected) Color.White else Color(0x66FFFFFF),
+                                                shape = CircleShape,
+                                            )
+                                            .clickable {
+                                                editorState.updateObstacleAppearance(selectedObs.id, selectedObs.category, swatch.hex)
+                                                stateTick += 1
+                                            },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Surface(
                     color = HudBg,
                     shape = RoundedCornerShape(10.dp),
@@ -701,6 +891,43 @@ fun RoomViewportScreen(
                 merged
             },
         )
+    }
+
+    if (showDispositionDialog) {
+        val targetObs = selectedObstacleId?.let { id -> layout.obstacles.find { it.id == id } }
+        if (targetObs != null) {
+            AlertDialog(
+                containerColor = Color(0xFF181D25),
+                titleContentColor = HudText,
+                textContentColor = HudMuted,
+                onDismissRequest = { showDispositionDialog = false },
+                title = { Text("Replace or remove '${targetObs.label}'?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                editorState.setObstacleDisposition(targetObs.id, ObstacleDisposition.PLANNED_REMOVAL)
+                                stateTick += 1
+                                showDispositionDialog = false
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Plan to remove (allow CAUTION overlap)") }
+                        OutlinedButton(
+                            onClick = {
+                                editorState.markObstacleGone(targetObs.id)
+                                stateTick += 1
+                                showDispositionDialog = false
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Already gone (mark area UNKNOWN)", color = Color(0xFFFCD34D)) }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { showDispositionDialog = false }) { Text("Cancel", color = HudMuted) }
+                },
+            )
+        }
     }
 }
 
