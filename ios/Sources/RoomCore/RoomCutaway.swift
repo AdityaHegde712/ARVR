@@ -3,8 +3,8 @@ import Foundation
 /// Decides which walls to hide so the camera can see into the room. This only affects drawing;
 /// fit checks always use every wall.
 public enum RoomCutaway {
-    private static let hideThreshold = 0.15
-    private static let showThreshold = -0.05
+    private static let hideThreshold = 0.10
+    private static let showThreshold = -0.02
 
     /// Returns the ids of the walls to hide. Between the two thresholds a wall keeps its previous
     /// state, which prevents flicker.

@@ -103,7 +103,10 @@ struct ObstacleForm: View {
                 source: existing?.evidence.source ?? .userMeasured,
                 review: isConfirmed ? .confirmed : .proposed,
                 uncertaintyM: existing?.evidence.uncertaintyM ?? 0.02
-            )
+            ),
+            category: existing?.category,
+            colorHex: existing?.colorHex,
+            disposition: existing?.disposition ?? .present
         )
         if existing == nil {
             room.edit { $0.addObstacle(obstacle) }

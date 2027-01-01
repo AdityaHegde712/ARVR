@@ -51,6 +51,7 @@ public struct SweptFitEvaluator {
         checkWalls(layout, motion, margin, &findings)
         checkWallAndCeilingEvidence(layout, &findings)
         checkObservedFloor(layout, motion, &findings)
+        checkUnknownPatches(layout, motion, &findings)
         checkObstacles(layout, motion, band, margin, &findings)
         checkPlacements(layout, motion, band, margin, ignoring: [start.id, end.id], &findings)
         checkDoorSwings(layout, motion, band, margin, &findings)
@@ -180,6 +181,8 @@ public struct SweptFitEvaluator {
             let box = Box(obstacle)
 
             switch sweep(motion, against: box, inflation: uncertainty ?? 0) {
+            case .contact where obstacle.disposition == .plannedRemoval:
+                findings.cautions.append("Requires removing \(name).")
             case .contact where obstacle.evidence.review == .confirmed:
                 findings.blocks.append("Collides with confirmed \(name).")
             case .contact:
@@ -242,6 +245,20 @@ public struct SweptFitEvaluator {
                 findings.cautions.append("Unobserved floor hole / gap under swept footprint.")
                 return
             }
+        }
+    }
+
+    /// Floor under something that was removed has never been seen, so it must not be CLEAR.
+    private func checkUnknownPatches(_ layout: RoomLayout, _ motion: SweepMotion, _ findings: inout Findings) {
+        let firstCorner = motion.box(at: 0).corners[0]
+        let isCrossed = layout.unknownPatches.map(\.vertices).contains { patch in
+            guard patch.count >= 3 else { return false }
+            // Without touching the outline, the furniture stays inside or outside all the way.
+            return Self.contains(patch, firstCorner.x, firstCorner.z)
+                || Self.edges(of: patch).contains { sweep(motion, against: $0.box, inflation: 0) != .safe }
+        }
+        if isCrossed {
+            findings.cautions.append("Footprint crosses UNKNOWN area where a removed item stood.")
         }
     }
 

@@ -127,6 +127,7 @@ public final class RoomEditor {
             room.walls = proposal.proposedWalls
             room.openings = Self.merge(keptOpenings, with: proposal.proposedOpenings, id: \.id)
             room.scale = ScaleEvidence()
+            room.unknownPatches = []
         }
         // Suggestions from an earlier scan do not carry over into the next one.
         if replacesShell || !proposal.proposedObstacles.isEmpty {
