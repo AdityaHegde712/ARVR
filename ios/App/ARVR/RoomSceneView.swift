@@ -86,8 +86,9 @@ final class RoomSceneController: NSObject, UIGestureRecognizerDelegate {
 
     func update() {
         let layout = room.editor.layout
-        if layout.corners != shownShell?.corners {
-            camera.target = SIMD3(layout.center.x, 0, layout.center.z)
+        let height = layout.ceilingHeight.valueM
+        if layout.corners != shownShell?.corners || height != shownShell?.ceilingHeight.valueM {
+            camera.target = SIMD3(layout.center.x, height / 2, layout.center.z)
             needsFraming = true
         }
         // Everything except the furniture, which changes with every step of a drag.
@@ -111,9 +112,9 @@ final class RoomSceneController: NSObject, UIGestureRecognizerDelegate {
         let size = view.bounds.size
         guard needsFraming, size.width > 0, size.height > 0 else { return }
         needsFraming = false
-        let center = SIMD2(camera.target.x, camera.target.z)
+        // The target is halfway up, so the bottom corners are as far away as the top ones.
         let radius = room.editor.layout.corners
-            .map { simd_distance(SIMD2($0.x, $0.z), center) }
+            .map { simd_distance(SIMD3($0.x, 0, $0.z), camera.target) }
             .max() ?? 0
         let halfHeight = tan(Self.lensAngle / 2 * .pi / 180)
         let halfWidth = halfHeight * Float(size.width / size.height)
@@ -436,7 +437,7 @@ private struct WallLine {
     }
 }
 
-/// A camera that circles around a point on the floor.
+/// A camera that circles around a point in the room.
 private struct OrbitCamera {
     var target = SIMD3<Float>(2, 0, -1.5)
     private var distance: Float = 6.7
