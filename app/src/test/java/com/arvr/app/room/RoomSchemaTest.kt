@@ -74,4 +74,37 @@ class RoomSchemaTest {
         val decoded = RoomStorage.defaultJson.decodeFromString(RoomLayout.serializer(), encoded)
         assertEquals(updated, decoded)
     }
+
+    @Test
+    fun `round trips RoomProposal with shellBounds and keeps legacy JSON without it valid`() {
+        val proposal = RoomProposal(
+            baseRevision = 1L,
+            reconstruction = ReconstructionRef(
+                jobId = "job-cuboid",
+                codeCommit = "abc123",
+                modelId = "map-anything-apache",
+                weightRevision = "v1.0",
+                weightSha256 = "0123456789abcdef",
+            ),
+            shellBounds = ShellBounds(widthM = 3.4f, lengthM = 2.8f, heightM = 2.5f, yawDeg = 12.5f),
+        )
+        val encoded = RoomStorage.defaultJson.encodeToString(RoomProposal.serializer(), proposal)
+        val decoded = RoomStorage.defaultJson.decodeFromString(RoomProposal.serializer(), encoded)
+        assertEquals(proposal, decoded)
+
+        val legacyProposalJson = """
+            {
+              "baseRevision": 1,
+              "reconstruction": {
+                "jobId": "job-legacy",
+                "codeCommit": "abc123",
+                "modelId": "map-anything-apache",
+                "weightRevision": "v1.0",
+                "weightSha256": "0123456789abcdef"
+              }
+            }
+        """.trimIndent()
+        val legacyDecoded = RoomStorage.defaultJson.decodeFromString(RoomProposal.serializer(), legacyProposalJson)
+        assertEquals(null, legacyDecoded.shellBounds)
+    }
 }

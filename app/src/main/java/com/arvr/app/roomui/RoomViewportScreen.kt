@@ -64,6 +64,7 @@ import com.arvr.app.room.Review
 import com.arvr.app.room.RoomCutaway
 import com.arvr.app.room.RoomLayout
 import com.arvr.app.room.RoomProposal
+import com.arvr.app.room.ShellBounds
 import com.google.android.filament.MaterialInstance
 import com.arvr.app.ui.ModelPickerSheet
 import com.arvr.app.ui.ModelPickerState
@@ -138,6 +139,8 @@ fun RoomViewportScreen(
     var editingObstacle by remember { mutableStateOf<Obstacle?>(null) }
     var showReconDialog by remember { mutableStateOf(false) }
     var showMinimap by remember { mutableStateOf(true) }
+    var showWalls by remember { mutableStateOf(true) }
+    var activeShellBounds by remember { mutableStateOf<ShellBounds?>(null) }
     var showItemsMenu by remember { mutableStateOf(false) }
     var showDispositionDialog by remember { mutableStateOf(false) }
     var pendingImportedProposal by remember { mutableStateOf<RoomProposal?>(null) }
@@ -202,7 +205,13 @@ fun RoomViewportScreen(
         materialLoader.createColorInstance(Color(0xFF57524C), metallic = 0f, roughness = 0.9f, reflectance = 0.12f)
     }
     val wallProposedMat = remember(materialLoader) {
-        materialLoader.createColorInstance(Color(0xFFF59E0B).copy(alpha = 0.65f), metallic = 0f, roughness = 0.9f, reflectance = 0.1f)
+        materialLoader.createColorInstance(Color(0xFFF59E0B).copy(alpha = 0.88f), metallic = 0f, roughness = 0.9f, reflectance = 0.1f)
+    }
+    val frontWallMat = remember(materialLoader) {
+        materialLoader.createColorInstance(Color(0xFFEAE4DA).copy(alpha = 0.35f), metallic = 0f, roughness = 0.96f, reflectance = 0.05f)
+    }
+    val frontWallProposedMat = remember(materialLoader) {
+        materialLoader.createColorInstance(Color(0xFFF59E0B).copy(alpha = 0.30f), metallic = 0f, roughness = 0.9f, reflectance = 0.05f)
     }
     val doorMat = remember(materialLoader) {
         materialLoader.createColorInstance(Color(0xFF7FA6C9), metallic = 0f, roughness = 0.65f, reflectance = 0.25f)
@@ -309,35 +318,46 @@ fun RoomViewportScreen(
                 }
             }
 
-            // Cutaway walls (collision ALWAYS uses all walls regardless of visibility).
+            // Persistent walls with smart front/back translucency (collision ALWAYS uses all walls).
             val cornerMap = layout.corners.associateBy { it.id }
             val wallHeight = layout.ceilingHeight.valueM
-            for (wall in layout.walls) {
-                if (hiddenWallIds[wall.id] == true) continue
-                val a = cornerMap[wall.startCornerId] ?: continue
-                val b = cornerMap[wall.endCornerId] ?: continue
-                val dx = b.x - a.x
-                val dz = b.z - a.z
-                val len = hypot(dx.toDouble(), dz.toDouble()).toFloat()
-                if (len < 1e-4f) continue
-                val yawDeg = (-atan2(dz.toDouble(), dx.toDouble()) * 180.0 / PI).toFloat()
-                val midX = 0.5f * (a.x + b.x)
-                val midZ = 0.5f * (a.z + b.z)
+            if (showWalls) {
+                for (wall in layout.walls) {
+                    val a = cornerMap[wall.startCornerId] ?: continue
+                    val b = cornerMap[wall.endCornerId] ?: continue
+                    val dx = b.x - a.x
+                    val dz = b.z - a.z
+                    val len = hypot(dx.toDouble(), dz.toDouble()).toFloat()
+                    if (len < 1e-4f) continue
+                    val yawDeg = (-atan2(dz.toDouble(), dx.toDouble()) * 180.0 / PI).toFloat()
+                    val midX = 0.5f * (a.x + b.x)
+                    val midZ = 0.5f * (a.z + b.z)
+                    val isFrontWall = hiddenWallIds[wall.id] == true
+                    val isConfirmed = wall.evidence.review == Review.CONFIRMED
+                    val mat = when {
+                        isFrontWall && isConfirmed -> frontWallMat
+                        isFrontWall -> frontWallProposedMat
+                        isConfirmed -> wallMat
+                        else -> wallProposedMat
+                    }
 
-                key(wall.id) {
-                    CubeNode(
-                        size = Float3(len, wallHeight, WALL_THICKNESS_M),
-                        position = Float3(midX, wallHeight * 0.5f, midZ),
-                        rotation = Float3(0f, yawDeg, 0f),
-                        materialInstance = if (wall.evidence.review == Review.CONFIRMED) wallMat else wallProposedMat,
-                    )
-                    // Subtle matte baseboard trim for crisp floor-wall depth separation.
-                    CubeNode(
-                        size = Float3(len, 0.10f, WALL_THICKNESS_M + 0.015f),
-                        position = Float3(midX, 0.05f, midZ),
-                        rotation = Float3(0f, yawDeg, 0f),
-                        materialInstance = baseboardMat,
-                    )
+                    key(wall.id) {
+                        CubeNode(
+                            size = Float3(len, wallHeight, WALL_THICKNESS_M),
+                            position = Float3(midX, wallHeight * 0.5f, midZ),
+                            rotation = Float3(0f, yawDeg, 0f),
+                            materialInstance = mat,
+                        )
+                        // Skip opaque baseboard on translucent front walls so view into room stays clear.
+                        if (!isFrontWall) {
+                            CubeNode(
+                                size = Float3(len, 0.10f, WALL_THICKNESS_M + 0.015f),
+                                position = Float3(midX, 0.05f, midZ),
+                                rotation = Float3(0f, yawDeg, 0f),
+                                materialInstance = baseboardMat,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -652,6 +672,9 @@ fun RoomViewportScreen(
                         TextButton(onClick = { showItemsMenu = !showItemsMenu }) {
                             Text("Items", fontSize = 12.sp, color = if (showItemsMenu) AccentBlue else HudText)
                         }
+                        TextButton(onClick = { showWalls = !showWalls }) {
+                            Text("Walls", fontSize = 12.sp, color = if (showWalls) AccentBlue else HudMuted)
+                        }
                         TextButton(onClick = { showMinimap = !showMinimap }) {
                             Text("Map", fontSize = 12.sp, color = if (showMinimap) AccentBlue else HudMuted)
                         }
@@ -674,8 +697,11 @@ fun RoomViewportScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val cuboidSubtitle = activeShellBounds?.let { sb ->
+                        " · Cuboid %.1fx%.1fx%.1fm".format(sb.widthM, sb.lengthM, sb.heightM)
+                    }.orEmpty()
                     Text(
-                        text = "${editorState.proposedCount} [Proposed] / ${editorState.confirmedCount} Confirmed · ${layout.walls.size} wall(s)",
+                        text = "${editorState.proposedCount} [Proposed] / ${editorState.confirmedCount} Confirmed · ${layout.walls.size} wall(s)$cuboidSubtitle",
                         color = if (editorState.proposedCount > 0) Color(0xFFFCD34D) else HudMuted,
                         fontSize = 11.sp,
                     )
@@ -1113,6 +1139,7 @@ fun RoomViewportScreen(
                 Button(
                     onClick = {
                         editorState.replaceWithProposal(imported)
+                        activeShellBounds = imported.shellBounds
                         pendingImportedProposal = null
                         stateTick += 1
                         cameraRecenterTick += 1

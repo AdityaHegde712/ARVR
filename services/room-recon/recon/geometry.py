@@ -8,6 +8,8 @@ from zipfile import BadZipFile
 import numpy as np
 from numpy.typing import NDArray
 
+from .schemas import Corner, Evidence, ShellBounds, Wall
+
 
 @dataclass(frozen=True)
 class ResolvedPoint:
@@ -18,6 +20,57 @@ class ResolvedPoint:
     error_bound_m: float | None = None
     frame_id: str | None = None
     reason: str | None = None
+
+
+def fit_cuboid_shell(segments: list[tuple[NDArray, NDArray, int]], points_aligned: NDArray,
+                     ceiling_height_m: float = 2.5) -> tuple[ShellBounds, list[Corner], list[Wall]]:
+    """Enclose robust point extents without treating unsupported edges as observed."""
+    points = np.asarray(points_aligned, dtype=float)
+    if points.ndim != 2 or points.shape[1] != 3:
+        raise ValueError("Expected aligned 3D points")
+    points = points[np.isfinite(points).all(axis=1)]
+    valid_segments = []
+    for start, end, _ in segments:
+        start, end = np.asarray(start, dtype=float), np.asarray(end, dtype=float)
+        if start.shape == (2,) and end.shape == (2,) and np.isfinite(start).all() and np.isfinite(end).all() and np.linalg.norm(end - start) > 1e-9:
+            valid_segments.append((start, end))
+    if not len(points) and not valid_segments:
+        raise ValueError("No points or wall segments")
+    direction = max(valid_segments, key=lambda segment: np.linalg.norm(segment[1] - segment[0])) if valid_segments else None
+    angle = float(np.arctan2(*(direction[1] - direction[0])[::-1])) if direction else 0.0
+    axes = np.array([[np.cos(angle), np.sin(angle)], [-np.sin(angle), np.cos(angle)]])
+    extents = []
+    if len(points):
+        extents.extend(np.percentile(points[:, [0, 2]] @ axes.T, [2, 98], axis=0))
+    if valid_segments:
+        extents.extend(np.array([point for segment in valid_segments for point in segment]) @ axes.T)
+    low, high = np.min(extents, axis=0), np.max(extents, axis=0)
+    width, length = high - low
+    shell = ShellBounds(widthM=float(width), lengthM=float(length), heightM=ceiling_height_m, yawDeg=float(-np.degrees(angle)))
+    local = np.array([[low[0], low[1]], [low[0], high[1]], [high[0], high[1]], [high[0], low[1]]])
+    world = local @ axes
+    corners = [Corner(id=f"corner-{index}", x=float(point[0]), z=float(point[1])) for index, point in enumerate(world)]
+    observed = set()
+    for start, end in valid_segments:
+        direction = end - start
+        direction /= np.linalg.norm(direction)
+        candidates = []
+        for index in range(4):
+            a, b = world[index], world[(index + 1) % 4]
+            tangent = (b - a) / np.linalg.norm(b - a)
+            if abs(direction @ tangent) < np.cos(np.radians(20)):
+                continue
+            normal = np.array([-tangent[1], tangent[0]])
+            distance = abs(((start + end) / 2 - a) @ normal)
+            if distance <= .35:
+                candidates.append((distance, index))
+        if candidates:
+            observed.add(min(candidates)[1])
+    walls = [Wall(id=f"wall-{index}", startCornerId=corners[index].id,
+                  endCornerId=corners[(index + 1) % 4].id,
+                  evidence=Evidence(source="PHOTO_OBSERVED" if index in observed else "MODEL_INFERRED",
+                                    review="PROPOSED", uncertaintyM=None)) for index in range(4)]
+    return shell, corners, walls
 
 
 def save_point_cache(job_dir: Path, photos: dict[str, tuple[NDArray, NDArray]],

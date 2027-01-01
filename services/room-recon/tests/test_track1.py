@@ -92,3 +92,30 @@ def test_http_resolve_point_adapts_real_cache(tmp_path):
     assert missing.status_code == 404
     invalid = client.post(url, json={"photo_id": 0, "u": 0, "v": 0})
     assert invalid.status_code == 422
+
+
+def test_three_observed_walls_form_cuboid_with_inferred_side():
+    from recon.geometry import fit_cuboid_shell, signed_area_xz
+
+    segments = [(np.array(a, float), np.array(b, float), index) for a, b, index in [
+        ((0, 0), (4, 0), 0), ((4, 0), (4, -3), 1), ((4, -3), (0, -3), 0),
+    ]]
+    points = np.array([[x, 0, z] for x in np.linspace(0, 4, 20) for z in np.linspace(-3, 0, 20)])
+    shell, corners, walls = fit_cuboid_shell(segments, points, ceiling_height_m=2.7)
+    assert shell.widthM == pytest.approx(4)
+    assert shell.lengthM == pytest.approx(3)
+    assert shell.heightM == pytest.approx(2.7)
+    assert len(corners) == len(walls) == 4
+    assert signed_area_xz(np.array([(corner.x, corner.z) for corner in corners])) < 0
+    edges = np.diff(np.array([(c.x, c.z) for c in corners + corners[:1]]), axis=0)
+    assert all(abs(edges[i] @ edges[(i + 1) % 4]) < 1e-8 for i in range(4))
+    assert [wall.evidence.source for wall in walls].count("PHOTO_OBSERVED") == 3
+    assert [wall.evidence.source for wall in walls].count("MODEL_INFERRED") == 1
+    assert all(wall.evidence.review == "PROPOSED" and wall.evidence.uncertaintyM is None for wall in walls)
+
+
+def test_cuboid_preserves_legacy_proposal_roundtrip():
+    data = json.loads((Path(__file__).parent / "golden_proposal_v1.json").read_text(encoding="utf-8"))
+    parsed = RoomProposal.model_validate(data)
+    assert parsed.shellBounds is None
+    assert parsed.model_dump() == data

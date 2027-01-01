@@ -189,6 +189,14 @@ data class Polygon(
 )
 
 @Serializable
+data class ShellBounds(
+    val widthM: Float,
+    val lengthM: Float,
+    val heightM: Float,
+    val yawDeg: Float = 0f,
+)
+
+@Serializable
 data class RoomProposal(
     val baseRevision: Long,
     val reconstruction: ReconstructionRef,
@@ -199,6 +207,7 @@ data class RoomProposal(
     val proposedObstacles: List<Obstacle> = emptyList(),
     val proposedObservedFloor: List<Polygon> = emptyList(),
     val rejectedPhotoIndices: List<Int> = emptyList(),
+    val shellBounds: ShellBounds? = null,
 )
 
 @Serializable

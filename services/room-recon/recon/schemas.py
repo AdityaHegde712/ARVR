@@ -121,6 +121,13 @@ class Polygon(Model):
     vertices: list[Corner]
 
 
+class ShellBounds(Model):
+    widthM: float = Field(gt=0)
+    lengthM: float = Field(gt=0)
+    heightM: float = Field(gt=0)
+    yawDeg: float = 0.0
+
+
 class RoomProposal(Model):
     baseRevision: int
     reconstruction: ReconstructionRef
@@ -131,6 +138,14 @@ class RoomProposal(Model):
     proposedObstacles: list[Obstacle] = Field(default_factory=list)
     proposedObservedFloor: list[Polygon] = Field(default_factory=list)
     rejectedPhotoIndices: list[int] = Field(default_factory=list)
+    shellBounds: ShellBounds | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_legacy_defaults(self, handler):
+        data = handler(self)
+        if "shellBounds" not in self.model_fields_set:
+            data.pop("shellBounds", None)
+        return data
 
 
 class ErrorCode(StrEnum):
