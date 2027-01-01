@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -46,6 +47,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.arvr.app.model.CompositeModelProvider
@@ -209,7 +211,7 @@ fun RoomViewportScreen(
         materialLoader.createColorInstance(Color(0xFF57524C), metallic = 0f, roughness = 0.9f, reflectance = 0.12f)
     }
     val wallProposedMat = remember(materialLoader) {
-        materialLoader.createColorInstance(Color(0xFFF59E0B).copy(alpha = 0.88f), metallic = 0f, roughness = 0.9f, reflectance = 0.1f)
+        materialLoader.createColorInstance(Color(0xFFF59E0B), metallic = 0f, roughness = 0.9f, reflectance = 0.1f)
     }
     val frontWallMat = remember(materialLoader) {
         materialLoader.createColorInstance(Color(0xFFEAE4DA).copy(alpha = 0.35f), metallic = 0f, roughness = 0.96f, reflectance = 0.05f)
@@ -294,41 +296,62 @@ fun RoomViewportScreen(
                 hiddenWallIds.putAll(nextHidden)
             },
         ) {
-            // Floor slab spanning union of corners AND obstacle footprints so open-side rooms stay grounded.
-            val floorXs = mutableListOf<Float>()
-            val floorZs = mutableListOf<Float>()
-            for (c in layout.corners) {
-                floorXs.add(c.x)
-                floorZs.add(c.z)
-            }
-            for (obs in layout.obstacles) {
-                val r = 0.5f * hypot(obs.widthM.toDouble(), obs.depthM.toDouble()).toFloat()
-                floorXs.add(obs.centerX - r)
-                floorXs.add(obs.centerX + r)
-                floorZs.add(obs.centerZ - r)
-                floorZs.add(obs.centerZ + r)
-            }
-            if (floorXs.size >= 2 && floorZs.size >= 2) {
-                val minX = floorXs.min()
-                val maxX = floorXs.max()
-                val minZ = floorZs.min()
-                val maxZ = floorZs.max()
-                val fw = (maxX - minX).coerceAtLeast(0.5f)
-                val fd = (maxZ - minZ).coerceAtLeast(0.5f)
-                val fcx = 0.5f * (minX + maxX)
-                val fcz = 0.5f * (minZ + maxZ)
-                key("floor-$fw-$fd-$fcx-$fcz") {
+            // Floor slab rotated flush to 4-corner cuboid shell (axis-aligned fallback otherwise).
+            if (layout.corners.size == 4) {
+                val c0 = layout.corners[0]
+                val c1 = layout.corners[1]
+                val c2 = layout.corners[2]
+                val dx0 = c1.x - c0.x
+                val dz0 = c1.z - c0.z
+                val fw = hypot(dx0.toDouble(), dz0.toDouble()).toFloat().coerceAtLeast(0.5f)
+                val fd = hypot((c2.x - c1.x).toDouble(), (c2.z - c1.z).toDouble()).toFloat().coerceAtLeast(0.5f)
+                val fyaw = (-atan2(dz0.toDouble(), dx0.toDouble()) * 180.0 / PI).toFloat()
+                val fcx = layout.corners.map { it.x }.average().toFloat()
+                val fcz = layout.corners.map { it.z }.average().toFloat()
+                key("floor-rot-$fw-$fd-$fcx-$fcz-$fyaw") {
                     CubeNode(
                         size = Float3(fw, 0.04f, fd),
                         position = Float3(fcx, -0.02f, fcz),
+                        rotation = Float3(0f, fyaw, 0f),
                         materialInstance = if (layout.observedFloor.isNotEmpty()) observedFloorMat else floorMat,
                     )
+                }
+            } else {
+                val floorXs = mutableListOf<Float>()
+                val floorZs = mutableListOf<Float>()
+                for (c in layout.corners) {
+                    floorXs.add(c.x)
+                    floorZs.add(c.z)
+                }
+                for (obs in layout.obstacles) {
+                    val r = 0.5f * hypot(obs.widthM.toDouble(), obs.depthM.toDouble()).toFloat()
+                    floorXs.add(obs.centerX - r)
+                    floorXs.add(obs.centerX + r)
+                    floorZs.add(obs.centerZ - r)
+                    floorZs.add(obs.centerZ + r)
+                }
+                if (floorXs.size >= 2 && floorZs.size >= 2) {
+                    val minX = floorXs.min()
+                    val maxX = floorXs.max()
+                    val minZ = floorZs.min()
+                    val maxZ = floorZs.max()
+                    val fw = (maxX - minX).coerceAtLeast(0.5f)
+                    val fd = (maxZ - minZ).coerceAtLeast(0.5f)
+                    val fcx = 0.5f * (minX + maxX)
+                    val fcz = 0.5f * (minZ + maxZ)
+                    key("floor-$fw-$fd-$fcx-$fcz") {
+                        CubeNode(
+                            size = Float3(fw, 0.04f, fd),
+                            position = Float3(fcx, -0.02f, fcz),
+                            materialInstance = if (layout.observedFloor.isNotEmpty()) observedFloorMat else floorMat,
+                        )
+                    }
                 }
             }
 
             // Persistent walls with smart front/back translucency (collision ALWAYS uses all walls).
             val cornerMap = layout.corners.associateBy { it.id }
-            val wallHeight = layout.ceilingHeight.valueM
+            val safeWallHeight = layout.ceilingHeight.valueM.coerceAtLeast(0.5f)
             if (showWalls) {
                 for (wall in layout.walls) {
                     val a = cornerMap[wall.startCornerId] ?: continue
@@ -349,15 +372,18 @@ fun RoomViewportScreen(
                         else -> wallProposedMat
                     }
 
-                    key(wall.id) {
+                    // Separate top-level keys prevent Compose/SceneView from recycling the 0.10m baseboard onto the full wall!
+                    key("wall-${wall.id}-$isFrontWall") {
                         CubeNode(
-                            size = Float3(len, wallHeight, WALL_THICKNESS_M),
-                            position = Float3(midX, wallHeight * 0.5f, midZ),
+                            size = Float3(len, safeWallHeight, WALL_THICKNESS_M),
+                            position = Float3(midX, safeWallHeight * 0.5f, midZ),
                             rotation = Float3(0f, yawDeg, 0f),
                             materialInstance = mat,
                         )
-                        // Skip opaque baseboard on translucent front walls so view into room stays clear.
-                        if (!isFrontWall) {
+                    }
+                    // Skip opaque baseboard on translucent front walls so view into room stays clear.
+                    if (!isFrontWall) {
+                        key("base-${wall.id}") {
                             CubeNode(
                                 size = Float3(len, 0.10f, WALL_THICKNESS_M + 0.015f),
                                 position = Float3(midX, 0.05f, midZ),
@@ -663,7 +689,8 @@ fun RoomViewportScreen(
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth().border(1.dp, HudBorder, RoundedCornerShape(10.dp)),
             ) {
-                val compactPad = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                val compactPad = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                val compactBtnMod = Modifier.defaultMinSize(minWidth = 1.dp, minHeight = 32.dp)
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
                     verticalArrangement = Arrangement.spacedBy(0.dp),
@@ -681,23 +708,28 @@ fun RoomViewportScreen(
                             TextButton(
                                 enabled = editorState.canUndo,
                                 contentPadding = compactPad,
+                                modifier = compactBtnMod,
                                 onClick = { editorState.undo(); stateTick += 1 },
                             ) { Text("↶", fontSize = 18.sp) }
                             TextButton(
                                 enabled = editorState.canRedo,
                                 contentPadding = compactPad,
+                                modifier = compactBtnMod,
                                 onClick = { editorState.redo(); stateTick += 1 },
                             ) { Text("↷", fontSize = 18.sp) }
                             TextButton(
                                 contentPadding = compactPad,
+                                modifier = compactBtnMod,
                                 onClick = { showRoomSetup = true },
                             ) { Text("Room", fontSize = 12.sp, maxLines = 1) }
                             TextButton(
                                 contentPadding = compactPad,
+                                modifier = compactBtnMod,
                                 onClick = { editingObstacle = null; showObstacleDialog = true },
                             ) { Text("+Box", fontSize = 12.sp, maxLines = 1) }
                             TextButton(
                                 contentPadding = compactPad,
+                                modifier = compactBtnMod,
                                 onClick = { showReconDialog = true },
                             ) { Text("Scan", fontSize = 12.sp, maxLines = 1, fontWeight = FontWeight.SemiBold) }
                         }
@@ -709,20 +741,23 @@ fun RoomViewportScreen(
                     ) {
                         TextButton(
                             contentPadding = compactPad,
+                            modifier = compactBtnMod,
                             onClick = { showItemsMenu = !showItemsMenu },
                         ) { Text("Items", fontSize = 12.sp, maxLines = 1, color = if (showItemsMenu) AccentBlue else HudText) }
                         TextButton(
                             contentPadding = compactPad,
+                            modifier = compactBtnMod,
                             onClick = { showWalls = !showWalls },
                         ) { Text("Walls", fontSize = 12.sp, maxLines = 1, color = if (showWalls) AccentBlue else HudMuted) }
                         TextButton(
                             contentPadding = compactPad,
+                            modifier = compactBtnMod,
                             onClick = { showMinimap = !showMinimap },
                         ) { Text("Map", fontSize = 12.sp, maxLines = 1, color = if (showMinimap) AccentBlue else HudMuted) }
                         TextButton(
                             contentPadding = compactPad,
                             onClick = onSwitchToLiveAr,
-                            modifier = Modifier.testTag("switch_to_live_ar_button"),
+                            modifier = compactBtnMod.testTag("switch_to_live_ar_button"),
                         ) {
                             Text("AR", color = AccentBlue, fontSize = 12.sp, maxLines = 1, fontWeight = FontWeight.SemiBold)
                         }
@@ -735,7 +770,7 @@ fun RoomViewportScreen(
                 shape = RoundedCornerShape(8.dp),
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -746,13 +781,18 @@ fun RoomViewportScreen(
                     Text(
                         text = "${editorState.proposedCount} [Proposed] / ${editorState.confirmedCount} Confirmed · ${layout.walls.size} wall(s)$cuboidSubtitle",
                         color = if (editorState.proposedCount > 0) Color(0xFFFCD34D) else HudMuted,
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                     if (editorState.proposedCount > 0) {
                         TextButton(
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.defaultMinSize(minWidth = 1.dp, minHeight = 24.dp),
                             onClick = { editorState.acceptAllProposals(); stateTick += 1 },
                         ) {
-                            Text("Accept All", fontSize = 11.sp, color = Color(0xFF86EFAC))
+                            Text("Accept All", fontSize = 10.sp, maxLines = 1, color = Color(0xFF86EFAC))
                         }
                     }
                 }
@@ -770,8 +810,10 @@ fun RoomViewportScreen(
                     Text(
                         text = "${editorState.hiddenObstacleIds.size} real item(s) hidden — tap to unhide all",
                         color = Color(0xFF93C5FD),
-                        fontSize = 11.sp,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp),
                     )
                 }
             }
@@ -781,8 +823,10 @@ fun RoomViewportScreen(
                     Text(
                         text = "Unobserved floor — verdict stays CAUTION until attested in Room Setup or scanned.",
                         color = Color(0xFFFCD34D),
-                        fontSize = 11.sp,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp),
                     )
                 }
             }
@@ -912,7 +956,7 @@ fun RoomViewportScreen(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
-                    .padding(end = 12.dp, bottom = 76.dp),
+                    .padding(end = 12.dp, bottom = 124.dp),
             )
         }
 
@@ -1074,21 +1118,21 @@ fun RoomViewportScreen(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth().border(1.dp, HudBorder, RoundedCornerShape(10.dp)),
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Button(
                                 onClick = { showPicker = true },
                                 colors = ButtonDefaults.buttonColors(containerColor = AccentBlue, contentColor = Color.White),
                                 shape = RoundedCornerShape(8.dp),
                             ) {
-                                Text("Browse", fontSize = 13.sp)
+                                Text("Browse", fontSize = 13.sp, maxLines = 1)
                             }
                             Row(
                                 modifier = Modifier
@@ -1108,27 +1152,40 @@ fun RoomViewportScreen(
                                             text = label,
                                             color = if (active) Color.White else HudMuted,
                                             fontSize = 11.sp,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                         )
                                     }
                                 }
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val bottomBtnMod = Modifier.defaultMinSize(minWidth = 1.dp, minHeight = 32.dp)
                             TextButton(
                                 enabled = selectedPlacementId != null,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                modifier = bottomBtnMod,
                                 onClick = { editorState.rotateSelected(-15f); stateTick += 1 },
-                            ) { Text("-15°", color = if (selectedPlacementId != null) HudText else HudMuted) }
+                            ) { Text("-15°", maxLines = 1, color = if (selectedPlacementId != null) HudText else HudMuted) }
                             TextButton(
                                 enabled = selectedPlacementId != null,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                modifier = bottomBtnMod,
                                 onClick = { editorState.rotateSelected(15f); stateTick += 1 },
-                            ) { Text("+15°", color = if (selectedPlacementId != null) HudText else HudMuted) }
+                            ) { Text("+15°", maxLines = 1, color = if (selectedPlacementId != null) HudText else HudMuted) }
                             TextButton(
                                 enabled = selectedPlacementId != null || selectedObstacleId != null,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                modifier = bottomBtnMod,
                                 onClick = { editorState.removeSelected(); stateTick += 1 },
                             ) {
                                 Text(
                                     "Delete",
+                                    maxLines = 1,
                                     color = if (selectedPlacementId != null || selectedObstacleId != null) Color(0xFFFF8A80) else HudMuted,
                                 )
                             }
