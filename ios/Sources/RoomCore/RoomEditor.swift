@@ -234,7 +234,7 @@ public final class RoomEditor {
             return moved
         }
 
-        // Exactly the requested spot, because rounding could push furniture into the wall it touches.
+        // Exactly the requested spot, because a rounded one could miss the wall it touches.
         var target = current
         target.x = x
         target.z = z

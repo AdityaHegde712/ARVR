@@ -4,8 +4,9 @@ import XCTest
 @testable import RoomCore
 
 final class RoomEditingAndScanTests: XCTestCase {
-    /// 3.5 + (0.4 - 3.5) is slightly more than 0.4 in Float, so the spot must not be recomputed.
-    func testDraggedFurnitureLandsExactlyOnTheRequestedSpot() {
+    /// Touching a wall is blocked, as on Android. 3.5 + (0.4 - 3.5) is slightly more than 0.4 in Float,
+    /// so a recomputed target would miss the wall.
+    func testDraggingFurnitureAgainstAWallIsBlocked() {
         var layout = RoomLayout.rectangle(widthM: 4, lengthM: 4, doorWidthM: nil)
         layout.placements = [box(x: 3.5, z: -2)]
         let editor = RoomEditor(layout: layout)
@@ -13,8 +14,9 @@ final class RoomEditingAndScanTests: XCTestCase {
 
         editor.moveSelected(toX: 0.4, z: -2)
 
-        XCTAssertEqual(editor.selectedPlacement?.x, 0.4)
-        XCTAssertEqual(editor.selectedPlacement?.z, -2)
+        XCTAssertEqual(editor.activeFitResult?.verdict, .blocked)
+        XCTAssertEqual(try XCTUnwrap(editor.selectedPlacement).x, 0.4, accuracy: 0.002)
+        XCTAssertGreaterThan(try XCTUnwrap(editor.selectedPlacement).x, 0.4)
     }
 
     func testRoomWithTheHighestRevisionCanStillBeEdited() {
