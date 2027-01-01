@@ -1,5 +1,6 @@
 """Optional Mask R-CNN annotations for proposed geometry."""
 
+import gc
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
@@ -16,6 +17,7 @@ COCO_CATEGORIES: dict[str, Category] = {
     "bed": "BED", "couch": "SEAT", "chair": "SEAT", "bench": "SEAT",
     "dining table": "DESK", "refrigerator": "STORAGE", "suitcase": "STORAGE",
     "tv": "STORAGE",
+    "nightstand": "STORAGE", "table": "DESK",
 }
 FRIENDLY = {"BED": "Bed", "DESK": "Desk", "SEAT": "Seat", "STORAGE": "Storage", "OTHER": "Other"}
 
@@ -31,6 +33,73 @@ class Detection:
 
 class Detector(Protocol):
     def detect(self, photo_path: Path) -> list[Detection]: ...
+
+
+class RfDetrSegDetector:
+    """Keep RF-DETR loaded for one annotation batch, then release its VRAM."""
+
+    def __init__(self, allow_download: bool = False, score_threshold: float = .5,
+                 variant: str = "small", weights_dir: Path | None = None) -> None:
+        if variant not in {"small", "nano"}:
+            raise ValueError("RF-DETR variant must be small or nano")
+        self.allow_download = allow_download
+        self.score_threshold = score_threshold
+        self.variant = variant
+        self.weights_dir = Path(weights_dir) if weights_dir is not None else None
+        self.model = None
+        self.last_error: str | None = None
+
+    def detect(self, photo_path: Path) -> list[Detection]:
+        try:
+            import torch
+            from rfdetr import RFDETRSegNano, RFDETRSegSmall
+            from rfdetr.assets.coco_classes import COCO_CLASSES
+            from rfdetr.assets.model_weights import download_pretrain_weights, get_model_cache_dir
+
+            if self.model is None:
+                directory = self.weights_dir or Path(get_model_cache_dir())
+                checkpoint = directory / f"rf-detr-seg-{self.variant}.pt"
+                if not checkpoint.is_file():
+                    if not self.allow_download:
+                        self.last_error = "RF-DETR weights are not cached and downloads are disabled"
+                        return []
+                    directory.mkdir(parents=True, exist_ok=True)
+                    download_pretrain_weights(str(checkpoint))
+                model_class = RFDETRSegSmall if self.variant == "small" else RFDETRSegNano
+                self.model = model_class(pretrain_weights=str(checkpoint), device="cuda" if torch.cuda.is_available() else "cpu")
+            with Image.open(photo_path) as source:
+                image = ImageOps.exif_transpose(source).convert("RGB")
+            original = image.size
+            image.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+            detections = self.model.predict(np.array(image, copy=True), threshold=self.score_threshold, include_source_image=False)
+            if detections.mask is None:
+                self.last_error = "RF-DETR returned no segmentation masks"
+                return []
+            names = detections.data.get("class_name")
+            result = []
+            factors = np.array([original[0] / image.width, original[1] / image.height] * 2)
+            for index, (box, score, class_id, mask) in enumerate(zip(detections.xyxy, detections.confidence, detections.class_id, detections.mask)):
+                name = str(names[index]) if names is not None and names[index] else COCO_CLASSES.get(int(class_id), "")
+                if not name:
+                    continue
+                resized = Image.fromarray(np.asarray(mask, dtype=np.uint8) * 255).resize(original, Image.Resampling.NEAREST)
+                result.append(Detection(COCO_CATEGORIES.get(name.lower(), "OTHER"), name, float(score),
+                                        tuple(map(float, box * factors)), np.asarray(resized) > 0))
+            self.last_error = None
+            return result
+        except Exception as error:
+            self.last_error = f"{type(error).__name__}: {error}"
+            return []
+
+    def unload(self) -> None:
+        self.model = None
+        gc.collect()
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except (ImportError, RuntimeError):
+            return
 
 
 class TorchvisionMaskRcnnDetector:
@@ -126,6 +195,16 @@ def _aligned_image(image: Image.Image, width: int, height: int, nearest: bool = 
 
 def annotate_obstacles(obstacles: list[Obstacle], photos: list[Path], predictions: list[dict],
                        basis: np.ndarray, origin: np.ndarray, detector: Detector | None = None) -> list[Obstacle]:
+    try:
+        return _annotate_obstacles(obstacles, photos, predictions, basis, origin, detector)
+    finally:
+        unload = getattr(detector, "unload", None)
+        if callable(unload):
+            unload()
+
+
+def _annotate_obstacles(obstacles: list[Obstacle], photos: list[Path], predictions: list[dict],
+                        basis: np.ndarray, origin: np.ndarray, detector: Detector | None = None) -> list[Obstacle]:
     """Associate image masks with projected 3D box pixels, retaining unknowns."""
     best: list[tuple[float, Detection, str | None] | None] = [None] * len(obstacles)
     fallback: list[list[np.ndarray]] = [[] for _ in obstacles]

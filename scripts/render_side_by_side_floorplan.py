@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "services" / "room-recon"))
 
 from recon.geometry import align_frame, lowest_floor_plane  # noqa: E402
-from recon.detector import TorchvisionMaskRcnnDetector  # noqa: E402
+from recon.detector import RfDetrSegDetector, TorchvisionMaskRcnnDetector  # noqa: E402
 from recon.pipeline import MapAnythingRunner, prediction_mask, reconstruct  # noqa: E402
 
 
@@ -205,6 +205,7 @@ def render_room_pair(name: str, photo_dir: Path, out_dir: Path, runner: MapAnyth
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--detect", action="store_true")
+    parser.add_argument("--detector", choices=("rfdetr", "maskrcnn"), default="rfdetr")
     parser.add_argument("--allow-download", action="store_true")
     parser.add_argument("--weights-dir", type=Path)
     parser.add_argument("--room", choices=("room_1_5", "room_2_5"))
@@ -213,7 +214,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.flat and not args.room:
         parser.error("--flat requires --room")
-    detector = TorchvisionMaskRcnnDetector(allow_download=args.allow_download, weights_dir=args.weights_dir) if args.detect else None
+    detector_class = RfDetrSegDetector if args.detector == "rfdetr" else TorchvisionMaskRcnnDetector
+    detector = detector_class(allow_download=args.allow_download, weights_dir=args.weights_dir) if args.detect else None
     runner = MapAnythingRunner(warm_runs=0)
     for name, folder in (("room_1_5", "room_1"), ("room_2_5", "room_2")):
         if args.room is None or args.room == name:

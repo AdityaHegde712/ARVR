@@ -119,3 +119,36 @@ def test_cuboid_preserves_legacy_proposal_roundtrip():
     parsed = RoomProposal.model_validate(data)
     assert parsed.shellBounds is None
     assert parsed.model_dump() == data
+
+
+def test_rfdetr_offline_fallback(tmp_path):
+    from recon.detector import RfDetrSegDetector
+
+    detector = RfDetrSegDetector(allow_download=False, weights_dir=tmp_path)
+    assert detector.detect(tmp_path / "missing.jpg") == []
+    assert detector.last_error
+
+
+def test_annotation_unloads_detector_after_batch(tmp_path):
+    photo = tmp_path / "photo.png"
+    Image.fromarray(np.full((10, 10, 3), [100, 80, 60], np.uint8)).save(photo)
+    grid = torch.zeros((1, 10, 10, 3))
+    grid[:, :, :, 1] = .5
+    prediction = {"pts3d": grid, "mask": torch.ones(1, 10, 10, 1)}
+
+    class BatchDetector:
+        def __init__(self):
+            self.detected = 0
+            self.unloaded = 0
+
+        def detect(self, path):
+            self.detected += 1
+            return []
+
+        def unload(self):
+            self.unloaded += 1
+
+    detector = BatchDetector()
+    annotate_obstacles([obstacle()], [photo, photo], [prediction, prediction], np.eye(3), np.zeros(3), detector)
+    assert detector.detected == 2
+    assert detector.unloaded == 1
