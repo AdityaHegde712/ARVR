@@ -83,6 +83,7 @@ Thumbs.db
 .host-logs/
 .compactions/
 temp/
+android/scratch/
 android/app/src/main/assets/ml/depth_anything_v2_small_float.tflite
 
 # Legacy web app
