@@ -63,7 +63,7 @@ Both Aditya and Mir own **one full slice across Python backend + Android**, elim
 | **2D. Device QA & Fresh Captures** | Smoke-test full Wi-Fi scan → edit → `Plan to remove` → sofa flow on Mir's Android phone. Capture 1–2 fresh 5-photo test rooms + tape measurements for Track 1C benchmarks. | Smoke checklist green; fresh room sets tested side-by-side. |
 
 ### Shared Seam (Tiny, Additive Only)
-- **API contract:** `services/room-recon/openapi.json` (`/health`, `/jobs`, `/jobs/{id}/resolve-point`).
+- **API contract:** `shared/openapi.json` (`/health`, `/jobs`, `/jobs/{id}/resolve-point`).
 - **Python seam:** Track 1C exports `resolve_point(job_dir, photo_id, u, v)`; Track 2A exposes it over HTTP.
 - **Data seam:** Optional fields on `RoomProposal` / `Obstacle`: `category: String?`, `colorHex: String?`, `disposition: PRESENT | PLANNED_REMOVAL` (keep strict Kotlin ↔ Python golden JSON tests green).
 
@@ -75,7 +75,7 @@ Follow `.agents/skills/git-workflow/SKILL.md` (`main`-central Full Mode):
 - Agents never merge PRs; humans merge on GitHub.
 
 ```powershell
-# Android JVM tests + debug APK
+# Android JVM tests + debug APK (from android/)
 .\gradlew.bat :app:testDebugUnitTest :app:assembleDebug --no-daemon
 
 # Python reconstruction tests (from services/room-recon)

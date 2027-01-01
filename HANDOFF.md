@@ -110,8 +110,8 @@ Tool-agnostic layout describing the supervisor and independent worker threads (e
 - `benchmark_out/room_eval/cuboid_room_1_5/` & `benchmark_out/room_eval/cuboid_room_2_5/` — Cuboid evaluation outputs.
 - `benchmark_out/room_eval/report2_new_room2/` — Confirms `5.85m` leak from `data/room2/bridge_2_3.jpg`.
 - `data/room2/` & `data/app_debug_screenshots/report{1,2}/` — Local room photos & debug screenshots (gitignored).
-- [services/room-recon/openapi.json](services/room-recon/openapi.json) — Python<->Kotlin contract.
-- [app/src/main/java/com/arvr/app/roomui/RoomViewportScreen.kt](app/src/main/java/com/arvr/app/roomui/RoomViewportScreen.kt) — Latest `9efe1e9` dollhouse/HUD fixes.
+- [shared/openapi.json](shared/openapi.json) — Python<->Kotlin/Swift contract.
+- [android/app/src/main/java/com/arvr/app/roomui/RoomViewportScreen.kt](android/app/src/main/java/com/arvr/app/roomui/RoomViewportScreen.kt) — Latest `9efe1e9` dollhouse/HUD fixes.
 
 ## Blockers, conflicts, and assumptions
 

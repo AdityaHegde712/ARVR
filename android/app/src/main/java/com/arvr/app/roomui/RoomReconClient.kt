@@ -32,7 +32,7 @@ enum class ReconErrorCode {
     INTERNAL,
 }
 
-// Wire names below follow services/room-recon/openapi.json. RoomReconClientTest checks they still match.
+// Wire names below follow shared/openapi.json. RoomReconClientTest checks they still match.
 
 @Serializable
 data class ReconSubmitResponse(

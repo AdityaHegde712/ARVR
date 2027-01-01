@@ -8,13 +8,31 @@ bin/
 gen/
 out/
 build/
-app/build/
+android/build/
+android/app/build/
 .gradle/
+android/.gradle/
 .kotlin/
+android/.kotlin/
 local.properties
+android/local.properties
 .externalNativeBuild/
 .cxx/
 captures/
+
+# iOS / Xcode / macOS build outputs
+ios/build/
+DerivedData/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcuserstate
+*.ipa
+*.dSYM.zip
+*.dSYM
+Pods/
+.build/
+Carthage/Build/
 
 # IDE and Editor settings
 .idea/
@@ -65,8 +83,7 @@ Thumbs.db
 .host-logs/
 .compactions/
 temp/
-android/
-app/src/main/assets/ml/depth_anything_v2_small_float.tflite
+android/app/src/main/assets/ml/depth_anything_v2_small_float.tflite
 
 # Legacy web app
 legacy-web-app/

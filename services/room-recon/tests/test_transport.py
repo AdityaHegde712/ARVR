@@ -16,7 +16,7 @@ from recon.pipeline import sanitize_image
 
 
 def test_openapi():
-    path = Path(__file__).parents[1] / "openapi.json"
+    path = Path(__file__).parents[3] / "shared" / "openapi.json"
     assert json.loads(path.read_text(encoding="utf-8")) == app.app.openapi()
 
 
