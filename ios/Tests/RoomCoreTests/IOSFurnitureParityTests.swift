@@ -42,6 +42,36 @@ final class IOSFurnitureParityTests: XCTestCase {
         XCTAssertFalse(result.reasons.isEmpty)
     }
 
+    func testThreeWallScanReplacesPlaceholderBeforeEvaluatingFit() throws {
+        var draft = try JSONDecoder().decode(RoomProposal.self, from: photoDraft())
+        draft.baseRevision = RoomLayout.placeholder.revision
+        draft.proposedCorners = [
+            Corner(id: "a", x: 0, z: 0),
+            Corner(id: "b", x: 6, z: 0),
+            Corner(id: "c", x: 6, z: -5),
+            Corner(id: "d", x: 0, z: -5)
+        ]
+        let photo = Evidence(source: .photoObserved, review: .proposed)
+        draft.proposedWalls = [
+            Wall(id: "scan-a", startCornerId: "a", endCornerId: "b", evidence: photo),
+            Wall(id: "scan-b", startCornerId: "b", endCornerId: "c", evidence: photo),
+            Wall(id: "scan-c", startCornerId: "c", endCornerId: "d", evidence: photo)
+        ]
+        draft.proposedOpenings = []
+        draft.proposedObstacles = []
+        draft.proposedObservedFloor = []
+
+        let room = try Room(proposal: draft)
+        XCTAssertEqual(room.layout.walls.map(\.id), ["scan-a", "scan-b", "scan-c"])
+        XCTAssertEqual(room.layout.corners, draft.proposedCorners)
+        XCTAssertTrue(room.layout.obstacles.isEmpty)
+
+        // Outside the placeholder, inside the scan with unverified scale and proposed walls.
+        let sofa = Placement(widthM: 2.19, depthM: 0.9, centerX: 4.5, centerZ: -3.8, yawDeg: 0)
+        XCTAssertEqual(SweptFitEvaluator().evaluate(.placeholder, sofa.inRoom).verdict, .blocked)
+        XCTAssertEqual(room.fit(sofa).verdict, .caution)
+    }
+
     func testEditingPlacementReevaluatesFitAtActualScale() throws {
         let room = try Room.rectangle(widthM: 4, depthM: 4)
         var sofa = Placement(widthM: 2.19, depthM: 0.9, centerX: 2, centerZ: -2, yawDeg: 0)
@@ -73,7 +103,7 @@ final class IOSFurnitureParityTests: XCTestCase {
 private struct UnusableRoom: Error {}
 
 private struct Room {
-    private let layout: RoomLayout
+    fileprivate let layout: RoomLayout
 
     private init(_ layout: RoomLayout) throws {
         guard RoomValidator.validate(layout).isEmpty else { throw UnusableRoom() }
