@@ -10,6 +10,8 @@ import com.arvr.app.room.HingeSide
 import com.arvr.app.room.Measured
 import com.arvr.app.room.ModelBounds
 import com.arvr.app.room.Obstacle
+import com.arvr.app.room.ObstacleCategory
+import com.arvr.app.room.ObstacleDisposition
 import com.arvr.app.room.Opening
 import com.arvr.app.room.OpeningKind
 import com.arvr.app.room.OpensInto
@@ -29,7 +31,10 @@ import com.arvr.app.room.UndoHistory
 import com.arvr.app.room.Wall
 import java.io.File
 import java.util.UUID
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
  * Pure-Kotlin state holder for the virtual room editor.
@@ -50,6 +55,13 @@ class RoomEditorState(
         private set
 
     var selectedObstacleId: String? = null
+        private set
+
+    /**
+     * Local view-only hidden obstacle IDs (never persisted in RoomLayout or UndoHistory).
+     * Hidden obstacles still participate identically in [SweptFitEvaluator].
+     */
+    var hiddenObstacleIds: Set<String> = emptySet()
         private set
 
     var fitResults: Map<String, FitResult> = emptyMap()
@@ -195,6 +207,90 @@ class RoomEditorState(
         val existing = layout.obstacles.find { it.id == obstacleId } ?: return
         if (existing.evidence.review == Review.CONFIRMED) return
         updateObstacle(existing.copy(evidence = existing.evidence.copy(review = Review.CONFIRMED)))
+    }
+
+    fun toggleHideObstacle(obstacleId: String) {
+        if (layout.obstacles.none { it.id == obstacleId }) return
+        hiddenObstacleIds = if (obstacleId in hiddenObstacleIds) {
+            hiddenObstacleIds - obstacleId
+        } else {
+            hiddenObstacleIds + obstacleId
+        }
+    }
+
+    fun unhideAllObstacles() {
+        hiddenObstacleIds = emptySet()
+    }
+
+    fun isObstacleHidden(obstacleId: String): Boolean = obstacleId in hiddenObstacleIds
+
+    fun setObstacleDisposition(obstacleId: String, disposition: ObstacleDisposition) {
+        val existing = layout.obstacles.find { it.id == obstacleId } ?: return
+        if (existing.disposition == disposition) return
+        updateObstacle(existing.copy(disposition = disposition))
+    }
+
+    /**
+     * Marks an obstacle as already removed from the real room (undoable):
+     * removes it from [RoomLayout.obstacles] and records its uncertainty-inflated
+     * rotated footprint in [RoomLayout.unknownPatches] so it never silently becomes CLEAR floor.
+     */
+    fun markObstacleGone(obstacleId: String) {
+        val current = layout
+        val target = current.obstacles.find { it.id == obstacleId } ?: return
+        val rawUnc = target.evidence.uncertaintyM
+        val pad = if (rawUnc != null && rawUnc.isFinite() && rawUnc >= 0f) rawUnc else DEFAULT_GONE_PATCH_MARGIN_M
+        val patch = obstacleFootprintPolygon(target, pad)
+
+        hiddenObstacleIds = hiddenObstacleIds - obstacleId
+        commit(
+            current.copy(
+                revision = current.revision + 1L,
+                obstacles = current.obstacles.filterNot { it.id == obstacleId },
+                unknownPatches = current.unknownPatches + patch,
+            ),
+        )
+        if (selectedObstacleId == obstacleId) {
+            selectedObstacleId = null
+        }
+    }
+
+    fun updateObstacleAppearance(
+        obstacleId: String,
+        category: ObstacleCategory?,
+        colorHex: String?,
+    ) {
+        val existing = layout.obstacles.find { it.id == obstacleId } ?: return
+        if (existing.category == category && existing.colorHex == colorHex) return
+        updateObstacle(existing.copy(category = category, colorHex = colorHex))
+    }
+
+    private fun obstacleFootprintPolygon(obstacle: Obstacle, inflationM: Float): Polygon {
+        val rad = obstacle.yawDeg.toDouble() * PI / 180.0
+        val ux = cos(rad)
+        val uz = -sin(rad)
+        val vx = sin(rad)
+        val vz = cos(rad)
+        val hx = obstacle.widthM.toDouble() * 0.5 + inflationM.toDouble()
+        val hz = obstacle.depthM.toDouble() * 0.5 + inflationM.toDouble()
+        val cx = obstacle.centerX.toDouble()
+        val cz = obstacle.centerZ.toDouble()
+
+        fun corner(idx: Int, sx: Double, sz: Double) = Corner(
+            id = "up-${obstacle.id}-$idx",
+            x = (cx + ux * hx * sx + vx * hz * sz).toFloat(),
+            z = (cz + uz * hx * sx + vz * hz * sz).toFloat(),
+        )
+
+        // CCW in top-view (x, -z).
+        return Polygon(
+            vertices = listOf(
+                corner(0, -1.0, 1.0),
+                corner(1, 1.0, 1.0),
+                corner(2, 1.0, -1.0),
+                corner(3, -1.0, -1.0),
+            ),
+        )
     }
 
     /**
@@ -465,6 +561,32 @@ class RoomEditorState(
         return true
     }
 
+    /**
+     * Replaces the current room shell cleanly with [proposal] (undoable).
+     * Clears stale scale, unknown patches, hidden flags, and selection.
+     */
+    fun replaceWithProposal(proposal: RoomProposal) {
+        val current = layout
+        selectedPlacementId = null
+        selectedObstacleId = null
+        hiddenObstacleIds = emptySet()
+
+        commit(
+            current.copy(
+                revision = current.revision + 1L,
+                corners = proposal.proposedCorners,
+                walls = proposal.proposedWalls,
+                openings = proposal.proposedOpenings,
+                obstacles = proposal.proposedObstacles,
+                ceilingHeight = proposal.ceilingHeight ?: current.ceilingHeight,
+                observedFloor = proposal.proposedObservedFloor,
+                scale = ScaleEvidence(),
+                unknownPatches = emptyList(),
+                reconstruction = proposal.reconstruction,
+            ),
+        )
+    }
+
     private fun <T> mergeByIdPreservingConfirmed(
         existing: List<T>,
         proposed: List<T>,
@@ -525,6 +647,8 @@ class RoomEditorState(
     }
 
     companion object {
+        const val DEFAULT_GONE_PATCH_MARGIN_M: Float = 0.05f
+
         fun createDefaultRectRoom(
             widthM: Float = 4.0f,
             lengthM: Float = 3.0f,

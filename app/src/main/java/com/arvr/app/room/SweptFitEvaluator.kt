@@ -59,6 +59,9 @@ class SweptFitEvaluator(
         // 2. Observed floor coverage (empty = CAUTION, never assumed free).
         checkObservedFloor(layout, motion, cautionReasons)
 
+        // 2b. Unknown patches left by removed obstacles (never return CLEAR over them).
+        checkUnknownPatches(layout, motion, cautionReasons)
+
         // 3. Obstacles (with height-band overlap check).
         for (obstacle in layout.obstacles) {
             if (!bandsOverlap(sweepBottom, sweepTop, obstacle.bottomM.toDouble(), obstacle.topM.toDouble())) {
@@ -78,10 +81,16 @@ class SweptFitEvaluator(
 
             val hardHit = testSweepAgainstObb(motion, obsBox, obsUncertainty)
             if (hardHit == SweepOutcome.CONTACT) {
-                if (isConfirmed) {
-                    blockReasons.add("Collides with confirmed obstacle '${obstacle.label}' (${obstacle.id}).")
-                } else {
-                    cautionReasons.add("Overlaps proposed obstacle '${obstacle.label}' (${obstacle.id}).")
+                when {
+                    obstacle.disposition == ObstacleDisposition.PLANNED_REMOVAL -> cautionReasons.add(
+                        "Requires removing obstacle '${obstacle.label}' (${obstacle.id}).",
+                    )
+                    isConfirmed -> blockReasons.add(
+                        "Collides with confirmed obstacle '${obstacle.label}' (${obstacle.id}).",
+                    )
+                    else -> cautionReasons.add(
+                        "Overlaps proposed obstacle '${obstacle.label}' (${obstacle.id}).",
+                    )
                 }
                 continue
             }
@@ -312,6 +321,63 @@ class SweptFitEvaluator(
                     val minusCovered = isPointInUnion(ex - edge.nx * probeOffset, ez - edge.nz * probeOffset, validPolys)
                     if (!plusCovered || !minusCovered) {
                         cautionReasons.add("Unobserved floor hole / gap under swept footprint.")
+                        return
+                    }
+                }
+            }
+        }
+    }
+
+    private fun checkUnknownPatches(
+        layout: RoomLayout,
+        motion: SweepMotion,
+        cautionReasons: MutableList<String>,
+    ) {
+        val patches = layout.unknownPatches.filter { it.vertices.size >= 3 }
+        if (patches.isEmpty()) return
+
+        val transDist = hypot(motion.endX - motion.startX, motion.endZ - motion.startZ)
+        val rotArc = abs(motion.yawDeltaRad) * motion.maxCornerRadiusFromPivot
+        val totalTravel = transDist + rotArc
+        val timeSteps = if (totalTravel <= EPS) {
+            0
+        } else {
+            min(MAX_OBSERVED_FLOOR_TIME_STEPS, max(1, ceil(totalTravel / OBSERVED_FLOOR_GRID_STEP_M).toInt()))
+        }
+
+        val patchEdges = mutableListOf<Obb2D>()
+        for (poly in patches) {
+            val verts = poly.vertices
+            for (i in verts.indices) {
+                val a = verts[i]
+                val b = verts[(i + 1) % verts.size]
+                patchEdges.add(segmentToObb(a.x.toDouble(), a.z.toDouble(), b.x.toDouble(), b.z.toDouble()))
+            }
+        }
+
+        for (step in 0..timeSteps) {
+            val t = if (timeSteps == 0) 0.0 else step.toDouble() / timeSteps.toDouble()
+            val obb = motion.obbAt(t)
+
+            // Check any patch edge crossing the swept footprint.
+            for (edge in patchEdges) {
+                if (sweptObbIntersects(obb, 0.0, 0.0, edge, 0.0)) {
+                    cautionReasons.add(UNKNOWN_PATCH_REASON)
+                    return
+                }
+            }
+
+            // Check interior grid of footprint against each patch (catches footprint wholly inside a patch).
+            val nx = max(1, ceil((obb.hx * 2.0) / OBSERVED_FLOOR_GRID_STEP_M).toInt())
+            val nz = max(1, ceil((obb.hz * 2.0) / OBSERVED_FLOOR_GRID_STEP_M).toInt())
+            for (ix in 0..nx) {
+                val u = -obb.hx + (2.0 * obb.hx) * (ix.toDouble() / nx.toDouble())
+                for (iz in 0..nz) {
+                    val v = -obb.hz + (2.0 * obb.hz) * (iz.toDouble() / nz.toDouble())
+                    val px = obb.cx + obb.ux * u + obb.vx * v
+                    val pz = obb.cz + obb.uz * u + obb.vz * v
+                    if (patches.any { poly -> pointInPolygon(px, pz, poly.vertices) }) {
+                        cautionReasons.add(UNKNOWN_PATCH_REASON)
                         return
                     }
                 }
@@ -806,6 +872,7 @@ class SweptFitEvaluator(
         const val MAX_OBSERVED_FLOOR_TIME_STEPS: Int = 200
         const val DELIVERY_PATH_UNCHECKED: String = "Delivery path unchecked."
         const val CLEAR_DISABLED_REASON: String = "CLEAR verdicts are disabled pending validation."
+        const val UNKNOWN_PATCH_REASON: String = "Footprint crosses UNKNOWN area where a removed item stood."
         private const val EPS = 1e-9
     }
 }

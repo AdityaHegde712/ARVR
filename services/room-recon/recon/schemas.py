@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 
 class Model(BaseModel):
@@ -63,6 +63,17 @@ class Obstacle(Model):
     bottomM: float = Field(ge=0)
     topM: float = Field(gt=0)
     evidence: Evidence
+    category: Literal["BED", "DESK", "SEAT", "STORAGE", "OTHER"] | None = None
+    colorHex: str | None = Field(default=None, pattern=r"^#[0-9A-F]{6}$")
+    disposition: Literal["PRESENT", "PLANNED_REMOVAL"] = "PRESENT"
+
+    @model_serializer(mode="wrap")
+    def serialize_legacy_defaults(self, handler):
+        data = handler(self)
+        for field in ("category", "colorHex", "disposition"):
+            if field not in self.model_fields_set:
+                data.pop(field, None)
+        return data
 
 
 class ModelBounds(Model):
@@ -110,6 +121,13 @@ class Polygon(Model):
     vertices: list[Corner]
 
 
+class ShellBounds(Model):
+    widthM: float = Field(gt=0)
+    lengthM: float = Field(gt=0)
+    heightM: float = Field(gt=0)
+    yawDeg: float = 0.0
+
+
 class RoomProposal(Model):
     baseRevision: int
     reconstruction: ReconstructionRef
@@ -120,6 +138,14 @@ class RoomProposal(Model):
     proposedObstacles: list[Obstacle] = Field(default_factory=list)
     proposedObservedFloor: list[Polygon] = Field(default_factory=list)
     rejectedPhotoIndices: list[int] = Field(default_factory=list)
+    shellBounds: ShellBounds | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_legacy_defaults(self, handler):
+        data = handler(self)
+        if "shellBounds" not in self.model_fields_set:
+            data.pop("shellBounds", None)
+        return data
 
 
 class ErrorCode(StrEnum):

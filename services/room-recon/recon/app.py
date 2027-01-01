@@ -149,9 +149,19 @@ def create_app(root: Path | None = None, token: str | None = None) -> FastAPI:
         if resolve is None:
             raise HTTPException(501, "Point lookup is unavailable on this server.")
         try:
-            return resolve(folder, point.photo_id, point.u, point.v)
+            resolved = resolve(folder, f"{point.photo_id}.jpg", point.u, point.v)
+            if isinstance(resolved, dict):
+                # Older resolver adapters use numeric IDs and return wire dictionaries.
+                return resolve(folder, point.photo_id, point.u, point.v)
         except (ValueError, LookupError) as error:
             raise HTTPException(422, "Cannot locate that point. Try another spot.") from error
+        if resolved.status == "OK":
+            return ResolvedPoint(x=resolved.x, y=resolved.y, z=resolved.z, error_m=resolved.error_bound_m)
+        if resolved.status == "OUT_OF_BOUNDS":
+            raise HTTPException(422, resolved.reason or "Point out of bounds")
+        if resolved.status == "INVALID_DEPTH":
+            raise HTTPException(422, resolved.reason or "Invalid depth at point")
+        raise HTTPException(404, resolved.reason or "Point cache unavailable")
 
     @app.delete("/v1/reconstructions/{job_id}", status_code=204, dependencies=[Depends(authorize)])
     def delete(job_id: str):

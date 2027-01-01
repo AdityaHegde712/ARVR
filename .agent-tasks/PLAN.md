@@ -16,10 +16,20 @@ Build a smooth, toned-down ***Sims*-style 3D room dollhouse** on Android (lighte
 4. **Phone AR ruler + editable popup.** Tap 2 points in the live camera; tweak the number in a simple confirmation box before saving (stays approximate until tape-checked).
 5. **Explicit Non-Goals:** No IKEA Kreativ AI background painting, no `SPVLoc` (academic-only license), no `Hunyuan3D-2` (EU/UK/KR territorial restriction), no screenshot-to-LLM geometry, no stretched catalogue GLBs.
 
-### Completed Baseline (Step 1 — Landing on `main` with `feat/virtual-room-mvp`)
-- Camera-free `RoomViewportScreen` (`SceneView 4.30`), `RoomSchema`/`RoomValidator`/`RoomStorage`/`UndoHistory`, `SweptFitEvaluator`, `GlbBounds`, `RoomCutaway`, `RoomMinimap`.
-- `services/room-recon/` FastAPI + `MapAnything bf16` (`3.1–3.8 GiB` VRAM, `0.44–2.01 s` warm).
-- **4 P0 safety bugs fixed** (`30d06e6`) + shipped app locked to `clearEnabled = false` pending validation (`179/179` JVM tests passing).
+### Completed Milestone (`feat/sims-vision-dollhouse` @ `9efe1e9`, PR #10 Merged on `main` @ `e9bbe9a`)
+- **PR #10 (Track 2A + 2B, merged on `main`):** `GET /health`, streaming upload limit, `scripts/start_recon_server.ps1`, Android Wi-Fi scan dialog/runner/settings, `Test Connection`, EXIF rotation, debug-only cleartext HTTP, `createPlaceholderRoom()`.
+- **PR #11 (Track 2 perf, open & reviewed — zero conflicts with Track 1):** Persistent warm `MapAnything` subprocess (`74–91 s` → `1.4–2.3 s`), cached `weightSha256`, `0.02 s` cancel/respawn.
+- **Track 1 (`feat/sims-vision-dollhouse` @ `9efe1e9`, ready for PR after #11):**
+  - 4 false-`CLEAR` bugs fixed + shipped app locked to `clearEnabled = false` (`30d06e6`).
+  - Additive `Obstacle` schema (`category?`, `colorHex?`, `disposition`), `RoomLayout.unknownPatches`, `RoomProposal.shellBounds`.
+  - Default detector upgraded to **`RF-DETR Seg Small` (`Apache-2.0`, `201/220 MiB` peak VRAM — 4.6× less than `Mask R-CNN v2`)** with `--detector maskrcnn` fallback.
+  - Pure `resolve_point()` + `fit_cuboid_shell()` (90° CCW rectangle, unseen sides honestly flagged `MODEL_INFERRED / PROPOSED`) + regenerated `openapi.json` & `/resolve-point` adapter.
+  - *Sims* dollhouse Android UX: opaque matte back walls + `35%` translucent front walls (centroid-oriented outward normal), **`Walls`** toggle, rotated flush floor slab, symmetric `BED`/`DESK`/`STORAGE`/`SEAT`/`OTHER` silhouettes + 6-swatch colour override, **`Hide` / `Plan to remove` / `Already gone`**, **`Items`** highlight menu, **`Orbit / Pan`** toggle + decoupled pinch zoom + inverted vertical tilt, 2-row top & bottom HUDs (`209/209` JVM tests, `52/52` Python tests).
+  - Verified 4-zone floorplan proof (`benchmark_out/room_eval/report2_zones/floorplan_zones.png`: `0.00%` unfilled dark gray, `67.8%` photo-supported, `32.2%` hatched `Assumed interior · CAUTION`).
+
+### Next Up (New Branch Off `main` After #11 + Track 1 Merge)
+1. **Track 1 follow-ups:** Triage upcoming visualization bug report; bring 4-zone display colours (`bright green` 2-view / `pale green` 1-view / `muted hatch` assumed) onto the Android minimap (display-only, never `observedFloor`); collect retaken `data/room2/bridge_2_3.jpg` + fresh `data/room1/` photos.
+2. **Track 2 remaining:** **2C** Phone AR ruler + editable length popup (`ScaleEvidence`), **2D** end-to-end phone ↔ warm Wi-Fi GPU server QA + fresh captures.
 
 ---
 

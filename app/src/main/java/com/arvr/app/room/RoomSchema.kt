@@ -22,6 +22,7 @@ data class RoomLayout(
     val observedFloor: List<Polygon>,
     val scale: ScaleEvidence,
     val reconstruction: ReconstructionRef? = null,
+    val unknownPatches: List<Polygon> = emptyList(),
 )
 
 @Serializable
@@ -105,6 +106,21 @@ enum class OpensInto {
 }
 
 @Serializable
+enum class ObstacleCategory {
+    BED,
+    DESK,
+    SEAT,
+    STORAGE,
+    OTHER,
+}
+
+@Serializable
+enum class ObstacleDisposition {
+    PRESENT,
+    PLANNED_REMOVAL,
+}
+
+@Serializable
 data class Obstacle(
     val id: String,
     val label: String,
@@ -116,6 +132,9 @@ data class Obstacle(
     val bottomM: Float,
     val topM: Float,
     val evidence: Evidence,
+    val category: ObstacleCategory? = null,
+    val colorHex: String? = null,
+    val disposition: ObstacleDisposition = ObstacleDisposition.PRESENT,
 )
 
 @Serializable
@@ -170,6 +189,14 @@ data class Polygon(
 )
 
 @Serializable
+data class ShellBounds(
+    val widthM: Float,
+    val lengthM: Float,
+    val heightM: Float,
+    val yawDeg: Float = 0f,
+)
+
+@Serializable
 data class RoomProposal(
     val baseRevision: Long,
     val reconstruction: ReconstructionRef,
@@ -180,6 +207,7 @@ data class RoomProposal(
     val proposedObstacles: List<Obstacle> = emptyList(),
     val proposedObservedFloor: List<Polygon> = emptyList(),
     val rejectedPhotoIndices: List<Int> = emptyList(),
+    val shellBounds: ShellBounds? = null,
 )
 
 @Serializable

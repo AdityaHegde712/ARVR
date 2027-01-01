@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.arvr.app.room.FitResult
 import com.arvr.app.room.FitVerdict
+import com.arvr.app.room.ObstacleDisposition
 import com.arvr.app.room.OpeningKind
 import com.arvr.app.room.OpensInto
 import com.arvr.app.room.HingeSide
@@ -101,7 +102,45 @@ fun RoomMinimap(
                 drawPath(path, color = ObservedFill)
             }
 
-            // 2. Obstacles (solid coral/red if CONFIRMED, hatched amber if PROPOSED).
+            // 1b. Unknown patches left by removed obstacles (hatched amber/grey).
+            for (patch in layout.unknownPatches) {
+                if (patch.vertices.size < 3) continue
+                val path = Path().apply {
+                    val first = toScreen(patch.vertices.first().x, patch.vertices.first().z)
+                    moveTo(first.x, first.y)
+                    for (i in 1 until patch.vertices.size) {
+                        val pt = toScreen(patch.vertices[i].x, patch.vertices[i].z)
+                        lineTo(pt.x, pt.y)
+                    }
+                    close()
+                }
+                drawPath(path, color = Color(0x55B48A4E))
+                clipPath(path) {
+                    val screenPts = patch.vertices.map { toScreen(it.x, it.z) }
+                    val minPx = screenPts.minOf { it.x }
+                    val maxPx = screenPts.maxOf { it.x }
+                    val minPy = screenPts.minOf { it.y }
+                    val maxPy = screenPts.maxOf { it.y }
+                    var x = minPx - (maxPy - minPy)
+                    while (x < maxPx) {
+                        drawLine(
+                            color = Color(0xAAF59E0B),
+                            start = Offset(x, minPy),
+                            end = Offset(x + (maxPy - minPy), maxPy),
+                            strokeWidth = 1f,
+                        )
+                        x += 5f
+                    }
+                }
+                drawPath(
+                    path,
+                    color = Color(0xCCF59E0B),
+                    style = Stroke(width = 1.2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 3f), 0f)),
+                )
+            }
+
+            // 2. Obstacles (solid coral/red if CONFIRMED, hatched amber if PROPOSED, dashed if PLANNED_REMOVAL).
+            val obsDashEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 3f), 0f)
             for (obs in layout.obstacles) {
                 val rad = obs.yawDeg * PI / 180.0
                 val ux = cos(rad).toFloat()
@@ -121,7 +160,11 @@ fun RoomMinimap(
                     lineTo(c3.x, c3.y)
                     close()
                 }
-                if (obs.evidence.review == Review.CONFIRMED) {
+                val isPlannedRemoval = obs.disposition == ObstacleDisposition.PLANNED_REMOVAL
+                if (isPlannedRemoval) {
+                    drawPath(path, color = ObsProposed)
+                    drawPath(path, color = WallProposed, style = Stroke(width = 1.5f, pathEffect = obsDashEffect))
+                } else if (obs.evidence.review == Review.CONFIRMED) {
                     drawPath(path, color = ObsConfirmed)
                     drawPath(path, color = Color(0xFFFCA5A5), style = Stroke(width = 1.5f))
                 } else {

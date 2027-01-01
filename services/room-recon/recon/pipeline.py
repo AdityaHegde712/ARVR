@@ -1,6 +1,7 @@
 """Image sanitation and a pinned MapAnything inference adapter."""
 
 import dataclasses
+import gc
 import hashlib
 import subprocess
 import time
@@ -12,7 +13,8 @@ from typing import Protocol
 import numpy as np
 from PIL import Image, ImageOps
 
-from .geometry import align_frame, clean_perimeter, extract_obstacles, foreground_tile_veto, lowest_floor_plane, project_floor_tiles, tile_rectangles
+from .detector import Detector, annotate_obstacles
+from .geometry import align_frame, clean_perimeter, extract_obstacles, fit_cuboid_shell, foreground_tile_veto, lowest_floor_plane, project_floor_tiles, save_point_cache, tile_rectangles
 from .schemas import Corner, Evidence, Obstacle, ReconstructionRef, RoomProposal, Wall
 
 MODEL = "facebook/map-anything-apache"
@@ -161,7 +163,8 @@ def prediction_mask(prediction: dict, relaxed: bool = False) -> tuple[np.ndarray
     return mask, mean
 
 
-def reconstruct(photos: list[Path], metadata: dict, runner: Runner, preview: Path | None = None) -> tuple[RoomProposal, dict]:
+def reconstruct(photos: list[Path], metadata: dict, runner: Runner, preview: Path | None = None,
+                detector: Detector | None = None, cache_dir: Path | None = None) -> tuple[RoomProposal, dict]:
     if not 2 <= len(photos) <= 5:
         raise ValueError("TOO_FEW_USABLE_PHOTOS")
     predictions, metrics = runner.run(photos)
@@ -203,6 +206,16 @@ def reconstruct(photos: list[Path], metadata: dict, runner: Runner, preview: Pat
         metrics["frame_determinant"] = float(np.linalg.det(basis))
     except ValueError:
         floor_status = "no supported floor candidate"
+    if metadata.get("savePointCache") and cache_dir is None:
+        if not metadata.get("cacheDir"):
+            raise ValueError("cacheDir is required when savePointCache is enabled")
+        cache_dir = Path(metadata["cacheDir"])
+    if cache_dir is not None and basis is not None:
+        if len({photo.name for photo in photos}) != len(photos):
+            raise ValueError("Photo names must be unique for the point cache")
+        maps = {photo.name: (prediction["pts3d"][0].float().cpu().numpy(), mask)
+                for photo, prediction, mask in zip(photos, predictions, masks)}
+        save_point_cache(cache_dir, maps, basis, origin, frame_id=str(metadata.get("jobId", "room")))
     if preview:
         lo, hi = np.percentile(points[:, [0, 2]], [1, 99], axis=0)
         span = np.maximum(hi - lo, 1e-6)
@@ -248,8 +261,16 @@ def reconstruct(photos: list[Path], metadata: dict, runner: Runner, preview: Pat
                 tiles_before = int(tiles.sum())
                 tiles = foreground_tile_veto(tiles, tuple(low), relaxed_aligned)
                 candidate_rectangles = tile_rectangles(tiles, origin=tuple(low))
-    if diagnostic_segments:
-        proposal.proposedCorners, proposal.proposedWalls = proposed_walls(diagnostic_segments)
+    if basis is not None and (len(diagnostic_segments) >= 2 or len(aligned) >= 50):
+        try:
+            shell, corners, walls = fit_cuboid_shell(
+                diagnostic_segments, aligned,
+                ceiling_height_m=float(metadata.get("ceilingHeight", {}).get("valueM", 2.5)))
+            proposal.shellBounds = shell
+            proposal.proposedCorners = corners
+            proposal.proposedWalls = walls
+        except ValueError:
+            metrics["shell_error"] = "Insufficient nondegenerate shell geometry"
     boxes = []
     if len(diagnostic_segments) >= 2:
         direction = diagnostic_segments[0][1] - diagnostic_segments[0][0]
@@ -275,13 +296,41 @@ def reconstruct(photos: list[Path], metadata: dict, runner: Runner, preview: Pat
                                                centerX=x, centerZ=z, yawDeg=yaw, widthM=width, depthM=depth,
                                                bottomM=0, topM=top, evidence=evidence)
                                       for index, (x, z, width, depth, top, yaw, _fill) in enumerate(boxes)]
+    annotation_count = 0
+    if detector is not None and proposal.proposedObstacles and basis is not None:
+        import torch
+
+        # Release network outputs from CUDA before loading the detection model.
+        for prediction in predictions:
+            for key, value in prediction.items():
+                if isinstance(value, torch.Tensor):
+                    prediction[key] = value.detach().cpu()
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats()
+        started = time.perf_counter()
+        proposal.proposedObstacles = annotate_obstacles(proposal.proposedObstacles, photos, predictions, basis, origin, detector)
+        metrics["detector_s"] = time.perf_counter() - started
+        metrics["detector_peak_allocated_mib"] = torch.cuda.max_memory_allocated() / 1024**2 if torch.cuda.is_available() else None
+        metrics["detector_peak_reserved_mib"] = torch.cuda.max_memory_reserved() / 1024**2 if torch.cuda.is_available() else None
+        metrics["detector_error"] = getattr(detector, "last_error", None)
+        annotation_count = sum(obstacle.category is not None for obstacle in proposal.proposedObstacles)
     if preview:
+        corners_by_id = {corner.id: np.array([corner.x, corner.z]) for corner in proposal.proposedCorners}
+        observed_segments = [(corners_by_id[wall.startCornerId], corners_by_id[wall.endCornerId], 0)
+                             for wall in proposal.proposedWalls if wall.evidence.source == "PHOTO_OBSERVED"]
+        inferred_segments = [(corners_by_id[wall.startCornerId], corners_by_id[wall.endCornerId], 0)
+                             for wall in proposal.proposedWalls if wall.evidence.source == "MODEL_INFERRED"]
         render_plan(preview.with_name("floorplan.png"), aligned, centers, directions,
-                    diagnostic_segments, aligned_frame=basis is not None,
-                    candidate_rectangles=candidate_rectangles, obstacles=proposal.proposedObstacles)
+                    observed_segments, aligned_frame=basis is not None,
+                    candidate_rectangles=candidate_rectangles, obstacles=proposal.proposedObstacles,
+                    inferred_segments=inferred_segments)
     metrics.update({"valid_points": len(points), "registration": "not verified", "floor_status": floor_status,
                     "floor_tiles_observed": 0, "observed_floor_m2": 0, "wall_count": len(proposal.proposedWalls),
                     "corner_count": len(proposal.proposedCorners), "verificationErrorM": None,
+                    "shell_bounds": proposal.shellBounds.model_dump() if proposal.shellBounds else None,
+                    "inferred_wall_sides": sum(wall.evidence.source == "MODEL_INFERRED" for wall in proposal.proposedWalls),
                     "diagnostic_wall_segments": len(diagnostic_segments),
                     "missing_wall_sides": max(0, 4 - len(diagnostic_segments)),
                     "candidate_floor_tiles": int(round(sum((x1 - x0) * (z1 - z0) for x0, z0, x1, z1 in candidate_rectangles) / .01)),
@@ -289,7 +338,8 @@ def reconstruct(photos: list[Path], metadata: dict, runner: Runner, preview: Pat
                     "candidate_floor_m2": float(sum((x1 - x0) * (z1 - z0) for x0, z0, x1, z1 in candidate_rectangles)),
                     "candidate_floor_status": "diagnostic only: five samples do not certify complete tiles or registration",
                     "obstacle_count": len(proposal.proposedObstacles),
-                    "obstacles": [{"label": obstacle.label, "widthM": obstacle.widthM, "depthM": obstacle.depthM, "topM": obstacle.topM, "yawDeg": obstacle.yawDeg, "fillRatio": box[6]} for obstacle, box in zip(proposal.proposedObstacles, boxes)],
+                    "detector_annotations_count": annotation_count,
+                    "obstacles": [{"label": obstacle.label, "category": obstacle.category, "colorHex": obstacle.colorHex, "widthM": obstacle.widthM, "depthM": obstacle.depthM, "topM": obstacle.topM, "yawDeg": obstacle.yawDeg, "fillRatio": box[6]} for obstacle, box in zip(proposal.proposedObstacles, boxes)],
                     "wall_angles_deg": [float(np.degrees(np.arctan2((end - start)[1], (end - start)[0]))) for start, end, _ in diagnostic_segments],
                     "mean_confidence_per_view": confidences,
                     "dataset_role": metadata.get("datasetRole", "unspecified"),
@@ -315,7 +365,8 @@ def proposed_walls(segments: list[tuple[np.ndarray, np.ndarray, int]]) -> tuple[
 def render_plan(path: Path, points: np.ndarray, cameras: np.ndarray, directions: np.ndarray,
                 segments: list[tuple[np.ndarray, np.ndarray, int]], aligned_frame: bool,
                 candidate_rectangles: list[tuple[float, float, float, float]] | None = None,
-                obstacles: list[Obstacle] | None = None) -> None:
+                obstacles: list[Obstacle] | None = None,
+                inferred_segments: list[tuple[np.ndarray, np.ndarray, int]] | None = None) -> None:
     """Draw unverified point and wall suggestions, never certified floor coverage."""
     from PIL import ImageDraw
 
@@ -358,14 +409,23 @@ def render_plan(path: Path, points: np.ndarray, cameras: np.ndarray, directions:
             center = np.array([obstacle.centerX, obstacle.centerZ])
             corners = [center - u - v, center + u - v, center + u + v, center - u + v]
             polygon = [(int(40 + (p[0] - lo[0]) * scale), int(680 - (p[1] - lo[1]) * scale)) for p in corners]
-            overlay_draw.polygon(polygon, fill=(255, 80, 35, 90), outline=(255, 115, 35, 255), width=2)
-            overlay_draw.text(polygon[0], obstacle.label, fill=(255, 220, 180, 255))
+            color = tuple(bytes.fromhex(obstacle.colorHex[1:])) if obstacle.colorHex else (255, 115, 35)
+            overlay_draw.polygon(polygon, fill=(*color, 90), outline=(*color, 255), width=2)
+            label = f"{obstacle.label} ({obstacle.category})" if obstacle.category else obstacle.label
+            overlay_draw.text(polygon[0], label, fill=(255, 255, 255, 255), stroke_width=1, stroke_fill=(0, 0, 0, 255))
         image = Image.alpha_composite(image.convert("RGBA"), overlay)
         draw = ImageDraw.Draw(image)
     for start, end, _ in segments:
         a = (int(40 + (start[0] - lo[0]) * scale), int(680 - (start[1] - lo[1]) * scale))
         b = (int(40 + (end[0] - lo[0]) * scale), int(680 - (end[1] - lo[1]) * scale))
         draw.line((a, b), fill=(65, 140, 255), width=3)
+    for start, end, _ in inferred_segments or []:
+        a = np.array([40 + (start[0] - lo[0]) * scale, 680 - (start[1] - lo[1]) * scale])
+        b = np.array([40 + (end[0] - lo[0]) * scale, 680 - (end[1] - lo[1]) * scale])
+        steps = max(1, int(np.linalg.norm(b - a) / 8))
+        for step in range(0, steps, 2):
+            first, last = a + (b - a) * step / steps, a + (b - a) * min(step + 1, steps) / steps
+            draw.line((tuple(first), tuple(last)), fill=(255, 165, 40), width=3)
     for camera, direction in zip(cameras, directions):
         x = int(40 + (camera[0] - lo[0]) * scale)
         z = int(680 - (camera[2] - lo[1]) * scale)
@@ -377,5 +437,5 @@ def render_plan(path: Path, points: np.ndarray, cameras: np.ndarray, directions:
             draw.line((x, z, x + int(18 * horizontal[0]), z - int(18 * horizontal[1])), fill="yellow", width=2)
     draw.text((40, 5), "DRAFT PROPOSAL (CAUTION): verify walls & scale", fill="white")
     draw.text((40, 20), "Model units unverified; green points are not certified free floor", fill="white")
-    draw.text((40, 33), "Bright green: candidate tiles; orange: proposed obstacles; blue: proposed walls", fill="white")
+    draw.text((40, 33), "Green: candidate tiles; blue: observed walls; dashed orange: inferred", fill="white")
     image.save(path)

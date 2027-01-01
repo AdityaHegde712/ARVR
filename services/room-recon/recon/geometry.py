@@ -1,9 +1,127 @@
 """Geometry primitives for room reconstruction, using column-vector frames."""
 
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+from zipfile import BadZipFile
 
 import numpy as np
 from numpy.typing import NDArray
+
+from .schemas import Corner, Evidence, ShellBounds, Wall
+
+
+@dataclass(frozen=True)
+class ResolvedPoint:
+    status: Literal["OK", "OUT_OF_BOUNDS", "INVALID_DEPTH", "UNAVAILABLE"]
+    x: float | None = None
+    y: float | None = None
+    z: float | None = None
+    error_bound_m: float | None = None
+    frame_id: str | None = None
+    reason: str | None = None
+
+
+def fit_cuboid_shell(segments: list[tuple[NDArray, NDArray, int]], points_aligned: NDArray,
+                     ceiling_height_m: float = 2.5) -> tuple[ShellBounds, list[Corner], list[Wall]]:
+    """Enclose robust point extents without treating unsupported edges as observed."""
+    points = np.asarray(points_aligned, dtype=float)
+    if points.ndim != 2 or points.shape[1] != 3:
+        raise ValueError("Expected aligned 3D points")
+    points = points[np.isfinite(points).all(axis=1)]
+    valid_segments = []
+    for start, end, _ in segments:
+        start, end = np.asarray(start, dtype=float), np.asarray(end, dtype=float)
+        if start.shape == (2,) and end.shape == (2,) and np.isfinite(start).all() and np.isfinite(end).all() and np.linalg.norm(end - start) > 1e-9:
+            valid_segments.append((start, end))
+    if not len(points) and not valid_segments:
+        raise ValueError("No points or wall segments")
+    direction = max(valid_segments, key=lambda segment: np.linalg.norm(segment[1] - segment[0])) if valid_segments else None
+    angle = float(np.arctan2(*(direction[1] - direction[0])[::-1])) if direction else 0.0
+    axes = np.array([[np.cos(angle), np.sin(angle)], [-np.sin(angle), np.cos(angle)]])
+    extents = []
+    if len(points):
+        extents.extend(np.percentile(points[:, [0, 2]] @ axes.T, [2, 98], axis=0))
+    if valid_segments:
+        extents.extend(np.array([point for segment in valid_segments for point in segment]) @ axes.T)
+    low, high = np.min(extents, axis=0), np.max(extents, axis=0)
+    width, length = high - low
+    shell = ShellBounds(widthM=float(width), lengthM=float(length), heightM=ceiling_height_m, yawDeg=float(-np.degrees(angle)))
+    local = np.array([[low[0], low[1]], [low[0], high[1]], [high[0], high[1]], [high[0], low[1]]])
+    world = local @ axes
+    corners = [Corner(id=f"corner-{index}", x=float(point[0]), z=float(point[1])) for index, point in enumerate(world)]
+    observed = set()
+    for start, end in valid_segments:
+        direction = end - start
+        direction /= np.linalg.norm(direction)
+        candidates = []
+        for index in range(4):
+            a, b = world[index], world[(index + 1) % 4]
+            tangent = (b - a) / np.linalg.norm(b - a)
+            if abs(direction @ tangent) < np.cos(np.radians(20)):
+                continue
+            normal = np.array([-tangent[1], tangent[0]])
+            distance = abs(((start + end) / 2 - a) @ normal)
+            if distance <= .35:
+                candidates.append((distance, index))
+        if candidates:
+            observed.add(min(candidates)[1])
+    walls = [Wall(id=f"wall-{index}", startCornerId=corners[index].id,
+                  endCornerId=corners[(index + 1) % 4].id,
+                  evidence=Evidence(source="PHOTO_OBSERVED" if index in observed else "MODEL_INFERRED",
+                                    review="PROPOSED", uncertaintyM=None)) for index in range(4)]
+    return shell, corners, walls
+
+
+def save_point_cache(job_dir: Path, photos: dict[str, tuple[NDArray, NDArray]],
+                     basis: NDArray, origin: NDArray, frame_id: str = "room") -> None:
+    """Persist indexed world pointmaps and their room frame without pickle."""
+    basis, origin = np.asarray(basis, float), np.asarray(origin, float)
+    if basis.shape != (3, 3) or origin.shape != (3,) or not np.isfinite(basis).all() or not np.isfinite(origin).all():
+        raise ValueError("Invalid room frame")
+    payload = {"photo_ids": np.array(list(photos), dtype=str), "basis": basis,
+               "origin": origin, "frame_id": np.array(frame_id)}
+    for index, (points, mask) in enumerate(photos.values()):
+        points, mask = np.asarray(points, dtype=np.float32), np.asarray(mask, dtype=bool)
+        if points.ndim != 3 or points.shape[2] != 3 or mask.shape != points.shape[:2]:
+            raise ValueError("Pointmap and mask dimensions do not match")
+        payload[f"points_{index}"] = points
+        payload[f"mask_{index}"] = mask
+    Path(job_dir).mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(Path(job_dir) / "points_cache.npz", **payload)
+
+
+def resolve_point(job_dir: Path, photo_id: str, u: float, v: float) -> ResolvedPoint:
+    try:
+        u, v = float(u), float(v)
+    except (TypeError, ValueError, OverflowError):
+        return ResolvedPoint("OUT_OF_BOUNDS", reason="UV must be finite normalized coordinates")
+    if not np.isfinite((u, v)).all() or not (0 <= u <= 1 and 0 <= v <= 1):
+        return ResolvedPoint("OUT_OF_BOUNDS", reason="UV must be between zero and one")
+    try:
+        with np.load(Path(job_dir) / "points_cache.npz", allow_pickle=False) as cache:
+            ids = cache["photo_ids"].tolist()
+            if photo_id not in ids:
+                return ResolvedPoint("UNAVAILABLE", reason="Photo is not in the point cache")
+            index = ids.index(photo_id)
+            points, mask = cache[f"points_{index}"], cache[f"mask_{index}"]
+            basis, origin = cache["basis"], cache["origin"]
+            frame_id = str(cache["frame_id"].item())
+            if points.ndim != 3 or points.shape[2] != 3 or mask.shape != points.shape[:2] or not points.shape[0] or not points.shape[1] or basis.shape != (3, 3) or origin.shape != (3,) or not np.isfinite(basis).all() or not np.isfinite(origin).all():
+                return ResolvedPoint("UNAVAILABLE", reason="Point cache has invalid dimensions or frame")
+            row, col = round(v * (points.shape[0] - 1)), round(u * (points.shape[1] - 1))
+            if not mask[row, col] or not np.isfinite(points[row, col]).all():
+                return ResolvedPoint("INVALID_DEPTH", reason="No valid depth at this pixel")
+            value = (points[row, col] - origin) @ basis
+            if not np.isfinite(value).all():
+                return ResolvedPoint("INVALID_DEPTH", reason="Transformed depth is not finite")
+            nearby = points[max(0, row - 1):row + 2, max(0, col - 1):col + 2]
+            nearby_mask = mask[max(0, row - 1):row + 2, max(0, col - 1):col + 2] & np.isfinite(nearby).all(axis=2)
+            neighbors = nearby[nearby_mask]
+            spread = float(np.max(np.linalg.norm(neighbors - points[row, col], axis=1)))
+            return ResolvedPoint("OK", *(float(x) for x in value), error_bound_m=.03 + spread, frame_id=frame_id)
+    except (OSError, ValueError, KeyError, TypeError, IndexError, EOFError, BadZipFile):
+        return ResolvedPoint("UNAVAILABLE", reason="Point cache is missing or invalid")
 
 
 def _unit(vector: NDArray) -> NDArray:

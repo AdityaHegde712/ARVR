@@ -756,6 +756,45 @@
           },
           "evidence": {
             "$ref": "#/components/schemas/Evidence"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "BED",
+                  "DESK",
+                  "SEAT",
+                  "STORAGE",
+                  "OTHER"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "colorHex": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^#[0-9A-F]{6}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Colorhex"
+          },
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "PRESENT",
+              "PLANNED_REMOVAL"
+            ],
+            "title": "Disposition",
+            "default": "PRESENT"
           }
         },
         "additionalProperties": false,
@@ -1051,6 +1090,16 @@
             },
             "type": "array",
             "title": "Rejectedphotoindices"
+          },
+          "shellBounds": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ShellBounds"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -1060,6 +1109,38 @@
           "reconstruction"
         ],
         "title": "RoomProposal"
+      },
+      "ShellBounds": {
+        "properties": {
+          "widthM": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Widthm"
+          },
+          "lengthM": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Lengthm"
+          },
+          "heightM": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Heightm"
+          },
+          "yawDeg": {
+            "type": "number",
+            "title": "Yawdeg",
+            "default": 0.0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "widthM",
+          "lengthM",
+          "heightM"
+        ],
+        "title": "ShellBounds"
       },
       "Submitted": {
         "properties": {

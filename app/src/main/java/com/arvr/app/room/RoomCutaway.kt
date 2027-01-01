@@ -18,13 +18,16 @@ import kotlin.math.hypot
  * Cutaway affects rendering visibility ONLY; collision always uses all walls.
  */
 object RoomCutaway {
-    const val DEFAULT_HIDE_THRESHOLD: Double = 0.15
-    const val DEFAULT_SHOW_THRESHOLD: Double = -0.05
+    const val DEFAULT_HIDE_THRESHOLD: Double = 0.10
+    const val DEFAULT_SHOW_THRESHOLD: Double = -0.02
     private const val EPS = 1e-9
 
     /**
      * Returns a map of `wallId -> isHidden` given the camera horizontal position ([camX], [camZ])
      * and the previous hidden-state map.
+     *
+     * Orients each wall's normal outward relative to the average corner centroid so
+     * front-wall translucency works regardless of CW or CCW corner winding.
      */
     fun computeHiddenWalls(
         layout: RoomLayout,
@@ -35,6 +38,10 @@ object RoomCutaway {
         showThreshold: Double = DEFAULT_SHOW_THRESHOLD,
     ): Map<String, Boolean> {
         val cornerMap = layout.corners.associateBy { it.id }
+        val hasCentroid = layout.corners.isNotEmpty()
+        val centroidX = if (hasCentroid) layout.corners.map { it.x.toDouble() }.average() else 0.0
+        val centroidZ = if (hasCentroid) layout.corners.map { it.z.toDouble() }.average() else 0.0
+
         val next = LinkedHashMap<String, Boolean>(layout.walls.size)
         for (wall in layout.walls) {
             val a = cornerMap[wall.startCornerId] ?: continue
@@ -50,6 +57,8 @@ object RoomCutaway {
                 previouslyHidden = prev,
                 hideThreshold = hideThreshold,
                 showThreshold = showThreshold,
+                centroidX = if (hasCentroid) centroidX else null,
+                centroidZ = if (hasCentroid) centroidZ else null,
             )
         }
         return next
@@ -57,6 +66,7 @@ object RoomCutaway {
 
     /**
      * Evaluates cutaway state for a single wall segment.
+     * When [centroidX]/[centroidZ] are provided, the normal is oriented outward from the centroid.
      */
     fun isWallHidden(
         startX: Double,
@@ -68,6 +78,8 @@ object RoomCutaway {
         previouslyHidden: Boolean,
         hideThreshold: Double = DEFAULT_HIDE_THRESHOLD,
         showThreshold: Double = DEFAULT_SHOW_THRESHOLD,
+        centroidX: Double? = null,
+        centroidZ: Double? = null,
     ): Boolean {
         val dx = endX - startX
         val dz = endZ - startZ
@@ -76,12 +88,21 @@ object RoomCutaway {
 
         val tx = dx / wallLen
         val tz = dz / wallLen
-        // Outward normal is (-tz, tx) since inward is (tz, -tx).
-        val ox = -tz
-        val oz = tx
-
         val midX = 0.5 * (startX + endX)
         val midZ = 0.5 * (startZ + endZ)
+
+        // Default outward normal is (-tz, tx); orient away from room centroid when supplied.
+        var ox = -tz
+        var oz = tx
+        if (centroidX != null && centroidZ != null) {
+            val fromCentroidX = midX - centroidX
+            val fromCentroidZ = midZ - centroidZ
+            if (ox * fromCentroidX + oz * fromCentroidZ < 0.0) {
+                ox = -ox
+                oz = -oz
+            }
+        }
+
         val toCamX = camX - midX
         val toCamZ = camZ - midZ
         val dist = hypot(toCamX, toCamZ)

@@ -75,4 +75,22 @@ class RoomCutawayTest {
         assertEquals(true, hidden["w0"])
         assertEquals(false, hidden.containsKey("w3"))
     }
+
+    @Test
+    fun `centroid orientation hides camera-facing wall regardless of CW or CCW winding`() {
+        val base = RoomFixtures.validRectangularRoom()
+        val cwWalls = base.walls.map { w ->
+            w.copy(startCornerId = w.endCornerId, endCornerId = w.startCornerId)
+        }
+        val cwRoom = base.copy(corners = base.corners.reversed(), walls = cwWalls)
+
+        val hidden = RoomCutaway.computeHiddenWalls(
+            layout = cwRoom,
+            camX = 2.0,
+            camZ = 3.0, // outside front wall w0
+            previousHidden = emptyMap(),
+        )
+        assertEquals(true, hidden["w0"])
+        assertEquals(false, hidden["w2"])
+    }
 }

@@ -418,6 +418,50 @@ class SweptFitEvaluatorTest {
         assertTrue(proposedResult.reasons.any { it.contains("not confirmed", ignoreCase = true) })
     }
 
+    @Test
+    fun `confirmed PLANNED_REMOVAL obstacle yields CAUTION requires removing`() {
+        val room = verifiedEmptyRoom().copy(
+            obstacles = listOf(
+                Obstacle(
+                    id = "obs-planned",
+                    label = "Old Bed",
+                    centerX = 2.0f,
+                    centerZ = -1.5f,
+                    yawDeg = 0f,
+                    widthM = 1.0f,
+                    depthM = 1.0f,
+                    bottomM = 0f,
+                    topM = 0.6f,
+                    evidence = Evidence(Source.USER_MEASURED, Review.CONFIRMED, 0.01f),
+                    disposition = ObstacleDisposition.PLANNED_REMOVAL,
+                ),
+            ),
+        )
+        val stool = boxPlacement("stool-1", x = 2.0f, z = -1.5f, halfX = 0.2f, halfZ = 0.2f, height = 0.45f)
+
+        val result = evaluator.evaluate(room, stool)
+        assertEquals(FitVerdict.CAUTION, result.verdict)
+        assertTrue(result.reasons.any { it.contains("Requires removing", ignoreCase = true) })
+    }
+
+    @Test
+    fun `unknownPatch overlap yields CAUTION and never CLEAR`() {
+        val patch = Polygon(
+            listOf(
+                Corner("u0", 1.5f, -1.0f),
+                Corner("u1", 2.5f, -1.0f),
+                Corner("u2", 2.5f, -2.0f),
+                Corner("u3", 1.5f, -2.0f),
+            ),
+        )
+        val room = verifiedEmptyRoom().copy(unknownPatches = listOf(patch))
+        val chair = boxPlacement("chair-u", x = 2.0f, z = -1.5f, halfX = 0.2f, halfZ = 0.2f, height = 0.8f)
+
+        val result = evaluator.evaluate(room, chair)
+        assertEquals(FitVerdict.CAUTION, result.verdict)
+        assertTrue(result.reasons.any { it.contains("UNKNOWN", ignoreCase = true) })
+    }
+
     private fun verifiedEmptyRoom(
         width: Float = 4f,
         depth: Float = 3f,
