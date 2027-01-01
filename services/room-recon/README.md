@@ -23,6 +23,12 @@ checks only for the MapAnything package and the cached pinned model.safetensors
 through huggingface_hub. It does not test inference or download weights.
 The queue accepts one running job and one waiting job.
 
+One worker process keeps the model on the GPU between scans. The server starts
+it on startup when the model is ready, and loading takes about a minute. A scan
+sent before that waits for the load. The model holds GPU memory while the server
+runs. Cancelling a running scan, running out of GPU memory, or an internal error
+replaces the worker, so the next scan waits for a new load.
+
 POST /v1/reconstructions takes an Idempotency-Key header, a metadata JSON
 object as a form field and 2–5 repeated photos fields. The limits are 15 MiB
 per photo and 76 MiB for the entire multipart request. Poll GET
@@ -65,5 +71,7 @@ poses, using unverified model scale and a tentative frame. Tape values
 alone do not identify corresponding reconstruction endpoints. Do not use this
 prototype for fit decisions. The checkpoint revision is pinned; model code,
 dependencies, and deployment image are not yet pinned. The weight file is hashed
-for each run. Dirty working-tree state appears in metrics because the Kotlin
+when the worker starts, and again only if its size or modified time changes. The
+recorded commit is the one the worker started with, so restart the server after
+changing code. Dirty working-tree state appears in metrics because the Kotlin
 `ReconstructionRef` contract has no dirty flag.
