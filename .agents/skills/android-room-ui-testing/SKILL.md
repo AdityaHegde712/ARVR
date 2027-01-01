@@ -47,6 +47,9 @@ Run all checks locally on Windows 11 + RTX 5060 with **zero dependency on wirele
   # Build debug APK first + run full pass:
   .\.agents\tools\verify_room_ui.ps1 -Label "after_fix" -Build
 
+  # Push a proposal JSON (waits for /sdcard/Download mount + touches mtime for Recent files):
+  .\.agents\tools\verify_room_ui.ps1 -Label "room_import" -ProposalJson "path\to\proposal.json" -KeepRunning
+
   # Keep emulator alive for follow-up interactive probing:
   .\.agents\tools\verify_room_ui.ps1 -Label "debug" -KeepRunning
   ```
@@ -64,7 +67,7 @@ Run all checks locally on Windows 11 + RTX 5060 with **zero dependency on wirele
 ## 3. Verified `resource-id` Anchors (`testTagsAsResourceId = true`)
 Root container of `RoomViewportScreen` exports Compose `testTag`s as Android `resource-id`s:
 - **Top bar:** `room_undo_button`, `room_redo_button`, `room_setup_button`, `room_add_box_button`, `room_scan_button`, `room_items_toggle`, `room_walls_toggle`, `room_map_toggle`, `switch_to_live_ar_button`
-- **Minimap & obstacle actions:** `room_minimap`, `room_obs_hide_button`, `room_obs_disposition_button`, `room_obs_edit_button`
+- **Minimap & obstacle actions:** `room_minimap`, `room_obs_hide_button`, `room_obs_disposition_button`, `room_obs_edit_button`, `room_obs_cat_<label>` (category chips, where supported)
 - **Bottom bar:** `room_browse_button`, `room_nav_orbit_button`, `room_nav_pan_button`, `room_rotate_left_button`, `room_rotate_right_button`, `room_delete_button`
 
 ## 4. Bug-Hunting Checklist & Known Pitfalls
@@ -74,4 +77,5 @@ Root container of `RoomViewportScreen` exports Compose `testTag`s as Android `re
 4. **Software GPU fallback:** If `-GpuMode host` crashes after a driver update, re-run with `-GpuMode swangle`.
 5. **JDK 25 compatibility:** Stay on Robolectric `4.16.1+` (`4.14.1` fails with class file major version `69`).
 6. **Binary screenshots in PowerShell 5.1:** Never use `adb exec-out screencap -p > file.png` (PS 5.1 corrupts binary output). Always use `adb shell screencap -p /sdcard/...` followed by `adb pull`.
-7. **Target scope:** Focus on `android/`, `services/`, and `shared/`. Do not touch `ios/` unless asked.
+7. **Wait for `/sdcard/Download` & `touch` pushed JSONs:** Right after `sys.boot_completed=1`, external storage may still be mounting (`remote secure_mkdirs() failed`). `verify_room_ui.ps1` polls until `/sdcard/Download` is writable and runs `touch` after pushing `-ProposalJson` so DocumentsUI sorts it to the top of Recent files.
+8. **Target scope:** Focus on `android/`, `services/`, and `shared/`. Do not touch `ios/` unless asked.

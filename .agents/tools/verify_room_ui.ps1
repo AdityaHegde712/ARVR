@@ -14,6 +14,7 @@ param(
     [string]$AvdName = "arvr_pixel_api36",
     [string]$GpuMode = "host",
     [string]$OutDir = "",
+    [string]$ProposalJson = "",
     [switch]$Build,
     [switch]$SkipInstall,
     [switch]$KeepRunning,
@@ -49,6 +50,9 @@ $adb = Join-Path $sdkRoot "platform-tools\adb.exe"
 $emulatorExe = Join-Path $sdkRoot "emulator\emulator.exe"
 if (-not (Test-Path $adb)) { throw "adb.exe not found at $adb" }
 if (-not (Test-Path $emulatorExe)) { throw "emulator.exe not found at $emulatorExe" }
+if (-not [string]::IsNullOrWhiteSpace($ProposalJson) -and -not (Test-Path $ProposalJson)) {
+    throw "ProposalJson not found at $ProposalJson"
+}
 
 if ($Build) {
     Write-Host "[1/6] Building :app:assembleDebug..."
@@ -127,8 +131,33 @@ $captures = @()
 $resourceIds = @()
 $errorLines = @()
 $wallsToggled = $false
+$proposalRemotePath = $null
 
 try {
+    # Wait for external storage (/sdcard/Download) to mount after sys.boot_completed=1
+    $storageDeadline = (Get-Date).AddSeconds(30)
+    $storageReady = $false
+    while ((Get-Date) -lt $storageDeadline) {
+        & $adb -s $serial shell "test -d /sdcard/Download && touch /sdcard/Download/.arvr_ready && rm -f /sdcard/Download/.arvr_ready" 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            $storageReady = $true
+            break
+        }
+        Start-Sleep -Seconds 2
+    }
+    if (-not $storageReady) {
+        throw "Timed out waiting for /sdcard/Download to mount on $serial."
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($ProposalJson)) {
+        $proposalName = Split-Path -Leaf $ProposalJson
+        $proposalRemotePath = "/sdcard/Download/$proposalName"
+        Write-Host "[2b/6] Pushing proposal JSON to $proposalRemotePath..."
+        & $adb -s $serial push $ProposalJson $proposalRemotePath | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "adb push failed for $ProposalJson ($LASTEXITCODE)" }
+        # Refresh mtime so DocumentsUI sorts it to the top of Recent files
+        & $adb -s $serial shell "touch '$proposalRemotePath'" | Out-Null
+    }
     if (-not $SkipInstall) {
         if (-not (Test-Path $apkPath)) {
             throw "APK not found at $apkPath. Pass -Build to compile it first."
@@ -213,6 +242,7 @@ try {
         logcat_errors = $logcatPath
         logcat_error_lines = $errorLines.Count
         walls_toggled = $wallsToggled
+        proposal_remote_path = $proposalRemotePath
         resource_id_count = $resourceIds.Count
         resource_ids = $resourceIds
         suspected_blank_count = @($captures | Where-Object { $_.suspected_blank }).Count
