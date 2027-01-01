@@ -10,18 +10,53 @@ permissions:
 
 jobs:
   build-and-test:
-    runs-on: macos-15
-    timeout-minutes: 30
+    # Apple only accepts uploads built with Xcode 26 or newer.
+    runs-on: macos-26
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - name: Test RoomCore
         run: swift test --package-path ios
-      # Also runs after failing tests, so one run shows everything that is wrong.
-      - name: Build the app, unsigned
+      # The later steps also run after failing tests, so one run shows everything that is wrong.
+      - name: Build the app for the simulator
+        id: build
         if: ${{ !cancelled() }}
         run: >-
           xcodebuild build
           -project ios/App/ARVR.xcodeproj
           -scheme ARVR
           -destination "generic/platform=iOS Simulator"
+          -derivedDataPath "$RUNNER_TEMP/build"
           CODE_SIGNING_ALLOWED=NO
+      - name: Open the app in a simulator
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          phone=$(xcrun simctl list devices available --json | jq -r '
+            [.devices | to_entries[] | select(.key | contains("iOS")) | .value[]
+            | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl bootstatus "$phone" -b
+          xcrun simctl install "$phone" "$RUNNER_TEMP/build/Build/Products/Debug-iphonesimulator/ARVR.app"
+          launched=$(xcrun simctl launch "$phone" com.arvr.app)
+          sleep 20
+          xcrun simctl io "$phone" screenshot "$RUNNER_TEMP/app.png"
+          # Simulator apps are ordinary processes of this Mac, so a crashed one is gone.
+          kill -0 "${launched##* }"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: simulator-screenshot
+          path: ${{ runner.temp }}/app.png
+      - name: Archive the app for iPhone, unsigned
+        if: ${{ !cancelled() }}
+        run: |
+          xcodebuild archive \
+            -project ios/App/ARVR.xcodeproj \
+            -scheme ARVR \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/ARVR.xcarchive" \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            CODE_SIGNING_ALLOWED=NO
+          app="$RUNNER_TEMP/ARVR.xcarchive/Products/Applications/ARVR.app"
+          plutil -p "$app/Info.plist"
+          plutil -p "$app/PrivacyInfo.xcprivacy"
+          plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$app/Info.plist"
