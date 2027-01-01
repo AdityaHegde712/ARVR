@@ -2,8 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- The only encryption is HTTPS through URLSession and the Keychain, both part of iOS. CryptoKit only
+	     computes SHA-256 checksums. Check this again before adding any other encryption. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>ARVR sends the photos you choose to your own computer, which turns them into a room.</string>
+	<string>ARVR sends the photos you choose to the scan computer you enter, which turns them into a room.</string>
 	<!-- The scan server speaks plain http. Only private addresses may be reached that way. -->
 	<key>NSAppTransportSecurity</key>
 	<dict>
