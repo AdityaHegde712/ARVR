@@ -26,13 +26,16 @@ struct RoomSceneView: UIViewRepresentable {
 final class RoomSceneController: NSObject, UIGestureRecognizerDelegate {
     private static let wallThickness: Float = 0.08
 
-    let view = SCNView()
+    private static let lensAngle: Float = 50
+
+    let view = RoomView()
     private let room: RoomModel
     private let onObstacleTapped: (Obstacle) -> Void
     private let oneFingerPan = UIPanGestureRecognizer()
 
     private let cameraNode = SCNNode()
     private var camera = OrbitCamera()
+    private var needsFraming = false
     private let shellNode = SCNNode()
     private var wallNodes: [String: SCNNode] = [:]
     private var hiddenWalls = Set<String>()
@@ -65,7 +68,7 @@ final class RoomSceneController: NSObject, UIGestureRecognizerDelegate {
         scene.rootNode.addChildNode(Self.ceilingLight())
 
         let lens = SCNCamera()
-        lens.fieldOfView = 50
+        lens.fieldOfView = CGFloat(Self.lensAngle)
         lens.zNear = 0.05
         lens.zFar = 200
         cameraNode.camera = lens
@@ -75,6 +78,7 @@ final class RoomSceneController: NSObject, UIGestureRecognizerDelegate {
         view.antialiasingMode = .multisampling4X
         view.isAccessibilityElement = true
         view.accessibilityLabel = "3D room"
+        view.onLayout = { [weak self] in self?.frameRoomIfNeeded() }
         addGestures()
     }
 
@@ -84,6 +88,7 @@ final class RoomSceneController: NSObject, UIGestureRecognizerDelegate {
         let layout = room.editor.layout
         if layout.corners != shownShell?.corners {
             camera.target = SIMD3(layout.center.x, 0, layout.center.z)
+            needsFraming = true
         }
         // Everything except the furniture, which changes with every step of a drag.
         var shell = layout
@@ -96,6 +101,23 @@ final class RoomSceneController: NSObject, UIGestureRecognizerDelegate {
             buildShell(shell, selectedObstacleId: obstacleId)
         }
         updateFurniture(layout.placements)
+        updateCamera()
+        frameRoomIfNeeded()
+    }
+
+    /// Steps back until a new room fits the screen from every side. This waits until the view has its
+    /// size, because a narrow screen needs more distance.
+    private func frameRoomIfNeeded() {
+        let size = view.bounds.size
+        guard needsFraming, size.width > 0, size.height > 0 else { return }
+        needsFraming = false
+        let center = SIMD2(camera.target.x, camera.target.z)
+        let radius = room.editor.layout.corners
+            .map { simd_distance(SIMD2($0.x, $0.z), center) }
+            .max() ?? 0
+        let halfHeight = tan(Self.lensAngle / 2 * .pi / 180)
+        let halfWidth = halfHeight * Float(size.width / size.height)
+        camera.frame(radius: radius, halfAngle: atan(min(halfHeight, halfWidth)))
         updateCamera()
     }
 
@@ -378,6 +400,16 @@ final class RoomSceneController: NSObject, UIGestureRecognizerDelegate {
     }
 }
 
+/// Tells when it has got its size.
+final class RoomView: SCNView {
+    var onLayout: (() -> Void)?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        onLayout?()
+    }
+}
+
 /// The line a wall stands on.
 private struct WallLine {
     let length: Float
@@ -434,6 +466,16 @@ private struct OrbitCamera {
 
     mutating func zoom(by scale: Float) {
         guard scale > 0 else { return }
-        distance = min(max(distance / scale, 1), 30)
+        setDistance(distance / scale)
+    }
+
+    /// Goes far enough away to see everything within `radius` of the target.
+    mutating func frame(radius: Float, halfAngle: Float) {
+        guard radius > 0, radius.isFinite else { return }
+        setDistance(radius / sin(halfAngle))
+    }
+
+    private mutating func setDistance(_ metres: Float) {
+        distance = min(max(metres, 1), 30)
     }
 }
