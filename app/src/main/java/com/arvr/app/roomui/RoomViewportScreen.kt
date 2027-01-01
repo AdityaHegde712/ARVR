@@ -438,15 +438,16 @@ fun RoomViewportScreen(
 
             // Obstacle symmetric parametric silhouettes (inside conservative collider box).
             for (obs in layout.obstacles) {
-                key(obs.id) {
-                    val isHidden = editorState.isObstacleHidden(obs.id)
-                    val referencedByActiveVerdict = activeFit != null &&
-                        activeFit.verdict != FitVerdict.CLEAR &&
-                        activeFit.reasons.any { it.contains("(${obs.id})") }
+                val isHidden = editorState.isObstacleHidden(obs.id)
+                val referencedByActiveVerdict = activeFit != null &&
+                    activeFit.verdict != FitVerdict.CLEAR &&
+                    activeFit.reasons.any { it.contains("(${obs.id})") }
 
-                    if (isHidden) {
-                        if (referencedByActiveVerdict) {
-                            val h = (obs.topM - obs.bottomM).coerceAtLeast(0.05f)
+                // Separate top-level keys per category/dimensions and ghost state prevent SceneView node recycling.
+                if (isHidden) {
+                    if (referencedByActiveVerdict) {
+                        val h = (obs.topM - obs.bottomM).coerceAtLeast(0.05f)
+                        key("ghost-${obs.id}-${obs.widthM}-${obs.depthM}-${obs.bottomM}-${obs.topM}") {
                             CubeNode(
                                 size = Float3(obs.widthM, h, obs.depthM),
                                 position = Float3(obs.centerX, obs.bottomM + h * 0.5f, obs.centerZ),
@@ -454,22 +455,24 @@ fun RoomViewportScreen(
                                 materialInstance = hiddenGhostMat,
                             )
                         }
+                    }
+                } else {
+                    val baseColor = if (obs.id == selectedObstacleId) {
+                        Color(0xFF38BDF8)
                     } else {
-                        val baseColor = if (obs.id == selectedObstacleId) {
-                            Color(0xFF38BDF8)
-                        } else {
-                            RoomObstacleVisuals.resolveObstacleColor(obs)
-                        }
-                        RoomObstacleVisuals.silhouetteParts(obs).forEachIndexed { partIndex, part ->
-                            key(partIndex) {
-                                val shaded = RoomObstacleVisuals.applyShade(baseColor, part.shadeFactor)
-                                CubeNode(
-                                    size = part.size,
-                                    position = RoomObstacleVisuals.toWorldPosition(obs, part.localOffset),
-                                    rotation = Float3(0f, obs.yawDeg, 0f),
-                                    materialInstance = materialForColor(shaded),
-                                )
-                            }
+                        RoomObstacleVisuals.resolveObstacleColor(obs)
+                    }
+                    val categoryKey = obs.category?.name ?: "OTHER"
+                    val dimsKey = "${obs.widthM}-${obs.depthM}-${obs.bottomM}-${obs.topM}"
+                    RoomObstacleVisuals.silhouetteParts(obs).forEachIndexed { partIndex, part ->
+                        key("obs-${obs.id}-$categoryKey-$dimsKey-$partIndex") {
+                            val shaded = RoomObstacleVisuals.applyShade(baseColor, part.shadeFactor)
+                            CubeNode(
+                                size = part.size,
+                                position = RoomObstacleVisuals.toWorldPosition(obs, part.localOffset),
+                                rotation = Float3(0f, obs.yawDeg, 0f),
+                                materialInstance = materialForColor(shaded),
+                            )
                         }
                     }
                 }
@@ -948,18 +951,6 @@ fun RoomViewportScreen(
             }
         }
 
-        if (showMinimap && !showPicker) {
-            RoomMinimap(
-                layout = layout,
-                fitResults = editorState.fitResults,
-                selectedPlacementId = selectedPlacementId,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 12.dp, bottom = 124.dp),
-            )
-        }
-
         // Bottom HUD bar.
         Column(
             modifier = Modifier
@@ -1008,6 +999,18 @@ fun RoomViewportScreen(
                     )
                 }
             } else {
+                // Anchor minimap inside the bottom HUD column so it never overlaps the inspector card or bar.
+                if (showMinimap) {
+                    RoomMinimap(
+                        layout = layout,
+                        fitResults = editorState.fitResults,
+                        selectedPlacementId = selectedPlacementId,
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .padding(end = 4.dp, bottom = 6.dp),
+                    )
+                }
+
                 val selectedObs = selectedObstacleId?.let { id -> layout.obstacles.find { it.id == id } }
                 if (selectedObs != null) {
                     Surface(
