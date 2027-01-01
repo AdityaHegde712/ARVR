@@ -22,7 +22,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 
-/** A bad draft never costs the user their room, and no piece of furniture is ever stuck for good. */
+/** A bad draft never costs the user their room, and a stuck piece can leave without crossing anything. */
 class RoomRecoveryTest {
     private val chairModel = FurnitureModel(
         id = "chair",
@@ -148,11 +148,95 @@ class RoomRecoveryTest {
     }
 
     @Test
-    fun `a stuck piece can be turned`() {
-        val state = RoomEditorState(room(listOf(chairAt(2.5f, -2f)), listOf(box("bed", 2.5f, -2f))))
+    fun `a stuck piece leaves by the side it is nearest to, never through the obstacle`() {
+        val bed = box("bed", 2.5f, -2f)
+        val rotatedBed = bed.copy(yawDeg = 90f)
+        for (target in listOf(bed, rotatedBed)) for (startX in listOf(1.8f, 2.2f, 2.45f)) {
+            val state = RoomEditorState(room(listOf(chairAt(startX, -2f)), listOf(target)))
+            state.selectPlacement("chair")
+
+            repeat(5) { assertEquals(FitVerdict.BLOCKED, state.moveSelected(4.5f, -2f)?.verdict) }
+            repeat(5) { assertEquals(FitVerdict.BLOCKED, state.moveSelected(startX + 0.02f, -2f)?.verdict) }
+            assertEquals(startX, state.chair().x, "was pushed deeper")
+
+            // A finger never moves in a perfectly straight line.
+            state.moveSelected(startX - 0.1f, -1.97f)
+            state.moveSelected(1f, -2.05f)
+            assertEquals(1f, state.chair().x, "start $startX is stuck")
+            assertNotEquals(FitVerdict.BLOCKED, state.activeFitResult?.verdict)
+        }
+    }
+
+    @Test
+    fun `a stuck piece cannot cross another piece or slide along the whole obstacle`() {
+        val pieces = RoomEditorState(room(listOf(chairAt(2.2f, -2f, "a"), chairAt(2.5f, -2f, "b"))))
+        pieces.selectPlacement("a")
+        assertEquals(FitVerdict.BLOCKED, pieces.moveSelected(4f, -2f)?.verdict)
+        assertEquals(2.2f, pieces.chair("a").x)
+
+        // Nearest to the long side, but at the left end: going right would cross nearly the whole bench.
+        val bench = box("bench", 2.5f, -2f, w = 3f, d = 1f)
+        val state = RoomEditorState(room(listOf(chairAt(1.2f, -1.6f)), listOf(bench)))
         state.selectPlacement("chair")
-        assertEquals(FitVerdict.BLOCKED, state.rotateSelected(15f)?.verdict)
-        assertEquals(15f, state.chair().yawDeg)
+        assertEquals(FitVerdict.BLOCKED, state.moveSelected(4.5f, -1.6f)?.verdict)
+        assertEquals(1.2f, state.chair().x)
+        state.moveSelected(1.25f, -1f)
+        assertEquals(-1f, state.chair().z)
+        assertNotEquals(FitVerdict.BLOCKED, state.activeFitResult?.verdict)
+    }
+
+    @Test
+    fun `random drags of a stuck piece never take it deeper, and the nearest side always frees it`() {
+        val random = kotlin.random.Random(23)
+        repeat(300) { round ->
+            val w = 0.3f + random.nextFloat() * 1.5f
+            val d = 0.3f + random.nextFloat() * 1.2f
+            fun depthX(x: Float) = w / 2 + 0.25f - kotlin.math.abs(x - 2.5f)
+            fun depthZ(z: Float) = d / 2 + 0.25f - kotlin.math.abs(z + 2f)
+            fun depth(x: Float, z: Float) = minOf(depthX(x), depthZ(z))
+
+            val x0 = 2.5f + (random.nextFloat() - 0.5f) * (w + 0.49f)
+            val z0 = -2f + (random.nextFloat() - 0.5f) * (d + 0.49f)
+            val state = RoomEditorState(room(listOf(chairAt(x0, z0)), listOf(box("bed", 2.5f, -2f, w, d))))
+            state.selectPlacement("chair")
+            repeat(20) {
+                val from = state.chair()
+                state.moveSelected(0.3f + random.nextFloat() * 4.4f, -0.3f - random.nextFloat() * 3.4f)
+                val to = state.chair()
+                var least = depth(from.x, from.z)
+                for (step in 1..200) {
+                    val t = step / 200f
+                    val now = depth(from.x + (to.x - from.x) * t, from.z + (to.z - from.z) * t)
+                    assertTrue(now <= maxOf(least, 0f) + 0.0011f, "round $round: went from $least to $now deep")
+                    least = minOf(least, now)
+                }
+            }
+
+            if (depth(state.chair().x, state.chair().z) > 0.001f) {
+                val at = state.chair()
+                val drift = (random.nextFloat() - 0.5f) * 0.1f
+                if (depthX(at.x) < depthZ(at.z)) {
+                    state.moveSelected(if (at.x < 2.5f) 0.6f else 4.4f, at.z + drift)
+                } else {
+                    state.moveSelected(at.x + drift, if (at.z < -2f) -3.5f else -0.5f)
+                }
+                assertTrue(depth(state.chair().x, state.chair().z) < 0f, "round $round: stuck at ${at.x}, ${at.z}")
+            }
+        }
+    }
+
+    @Test
+    fun `a stuck piece can be turned out of an obstacle but not deeper into it`() {
+        fun turned(yawDeg: Float, deltaDeg: Float): Float {
+            val chair = chairAt(1.7f, -2f).copy(yawDeg = yawDeg)
+            val state = RoomEditorState(room(listOf(chair), listOf(box("bed", 2.5f, -2f))))
+            state.selectPlacement("chair")
+            assertEquals(FitVerdict.BLOCKED, state.activeFitResult?.verdict)
+            state.rotateSelected(deltaDeg)
+            return state.chair().yawDeg
+        }
+        assertEquals(60f, turned(45f, 15f))
+        assertEquals(30f, turned(30f, 15f))
     }
 
     @Test

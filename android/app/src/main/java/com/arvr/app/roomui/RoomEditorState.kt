@@ -404,7 +404,8 @@ class RoomEditorState(
     /**
      * Sweeps the selected placement toward ([targetX], [targetZ]).
      * On [FitVerdict.BLOCKED], stops at the last non-BLOCKED pose along the segment.
-     * A piece that already overlaps something, or is outside the room, can always be taken out of it.
+     * A piece that already overlaps something can leave it by the side it is nearest to, but not go deeper or
+     * come out on the far side. A piece outside the room can come in.
      */
     fun moveSelected(targetX: Float, targetZ: Float): FitResult? {
         val current = selectedPlacement ?: return null
@@ -458,7 +459,7 @@ class RoomEditorState(
 
     private fun commitMove(to: Placement, sweep: FitResult, wasStuck: Boolean): FitResult? {
         commitPlacementReplacement(to)
-        // That sweep ignored what the piece was stuck in, so only the new pose can say whether it is out.
+        // That sweep allows for what the piece was stuck in, so only the new pose can say whether it is out.
         activeFitResult = if (wasStuck) fitResults[to.id] else sweep
         return activeFitResult
     }
