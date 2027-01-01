@@ -42,10 +42,14 @@ public struct ReconScanRunner: Sendable {
             onProgress(.queued)
             try await waitUntilFinished(jobId, server, onProgress)
             onProgress(.downloading)
-            return try await retryingNetwork(onProgress) { try await client.result(of: jobId, on: server) }
+            let proposal = try await retryingNetwork(onProgress) { try await client.result(of: jobId, on: server) }
+            // The result may have arrived just as the user cancelled.
+            try Task.checkCancellation()
+            return proposal
         } catch {
-            // Detached, because this task may be cancelled and would not send anything any more.
-            Task.detached { [client] in try? await client.delete(jobId, on: server) }
+            // Detached, because this task may be cancelled and would not send anything any more. Waiting
+            // for it keeps a new scan from starting while the server is still busy with this one.
+            _ = await Task.detached { [client] in try? await client.delete(jobId, on: server) }.value
             throw error
         }
     }

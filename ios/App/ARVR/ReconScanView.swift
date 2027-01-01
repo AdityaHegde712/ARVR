@@ -69,14 +69,15 @@ struct ReconScanView: View {
     // MARK: - Scan
 
     private var scanSection: some View {
-        Section {
+        let photoCount = scan.photos.count
+        return Section {
             HStack {
                 Text(scan.server?.baseUrl ?? "No server set")
                 Spacer()
                 Button(scan.server == nil ? "Set up" : "Change") { showsServer = true }
             }
             PhotosPicker(selection: $scan.photos, maxSelectionCount: 5, matching: .images) {
-                Text(scan.photos.isEmpty ? "Pick 2–5 Photos" : "\(scan.photos.count) photo(s) selected")
+                Text(photoCount == 0 ? "Pick 2–5 Photos" : "\(photoCount) photo(s) selected")
             }
             if let progress = scan.progress { progressView(progress) }
             if let status = scan.status {

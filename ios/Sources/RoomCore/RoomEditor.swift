@@ -107,7 +107,7 @@ public final class RoomEditor {
     /// room cannot be loaded again.
     public func mergeProposal(_ proposal: RoomProposal) -> Bool {
         var room = layout
-        room.revision += 1
+        room.advanceRevision()
 
         let ring = proposal.proposedCorners.isEmpty ? room.corners : proposal.proposedCorners
         let ringIds = Set(ring.map(\.id))
@@ -229,12 +229,15 @@ public final class RoomEditor {
 
         func pose(_ fraction: Double) -> Placement {
             var moved = current
-            moved.x = Float(Double(current.x) + Double(x - current.x) * fraction)
-            moved.z = Float(Double(current.z) + Double(z - current.z) * fraction)
+            moved.x = Float(Double(current.x) + (Double(x) - Double(current.x)) * fraction)
+            moved.z = Float(Double(current.z) + (Double(z) - Double(current.z)) * fraction)
             return moved
         }
 
-        let target = pose(1)
+        // Exactly the requested spot, because rounding could push furniture into the wall it touches.
+        var target = current
+        target.x = x
+        target.z = z
         let result = evaluator.evaluateSweep(layout, from: current, to: target)
         if result.verdict != .blocked {
             replacePlacement(target)
@@ -292,7 +295,7 @@ public final class RoomEditor {
     private func edit(_ change: (inout RoomLayout) -> Void) {
         var next = layout
         change(&next)
-        next.revision += 1
+        next.advanceRevision()
         commit(next)
     }
 

@@ -42,6 +42,11 @@ public struct RoomLayout: Codable, Equatable, Sendable {
         try container.encode(scale, forKey: .scale)
         try container.encode(reconstruction, forKey: .reconstruction)
     }
+
+    /// Stays at the highest number, because a room file may contain any number and overflow would crash.
+    mutating func advanceRevision() {
+        if revision < .max { revision += 1 }
+    }
 }
 
 /// A point on the floor in metres. The floor plane is (x, z) with Y up.
