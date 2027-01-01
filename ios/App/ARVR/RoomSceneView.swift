@@ -140,9 +140,11 @@ final class RoomSceneController: NSObject, UIGestureRecognizerDelegate {
         }
     }
 
+    /// Doors and windows belong to their wall, so they disappear with it when it blocks the view.
     private func addOpenings(_ layout: RoomLayout) {
         for opening in layout.openings {
-            guard let wall = layout.walls.first(where: { $0.id == opening.wallId }),
+            guard let wallNode = wallNodes[opening.wallId],
+                  let wall = layout.walls.first(where: { $0.id == opening.wallId }),
                   let line = WallLine(wall, in: layout)
             else { continue }
             // A little thicker than the wall, so it shows on both sides.
@@ -150,12 +152,13 @@ final class RoomSceneController: NSObject, UIGestureRecognizerDelegate {
                 SIMD3(opening.widthM, opening.heightM, Self.wallThickness + 0.02),
                 color: 0x60A5FA
             )
-            node.simdPosition = line.point(
-                at: opening.offsetM + opening.widthM / 2,
-                y: opening.sillM + opening.heightM / 2
+            // Measured from the middle of the wall.
+            node.simdPosition = SIMD3(
+                opening.offsetM + opening.widthM / 2 - line.length / 2,
+                opening.sillM + opening.heightM / 2 - layout.ceilingHeight.valueM / 2,
+                0
             )
-            node.eulerAngles.y = line.yaw
-            shellNode.addChildNode(node)
+            wallNode.addChildNode(node)
         }
     }
 
