@@ -122,7 +122,7 @@ class RoomReconClientTest {
     @Test
     fun `wire names match the committed server contract`() {
         val spec = Json.parseToJsonElement(
-            java.io.File("../services/room-recon/openapi.json").readText(Charsets.UTF_8),
+            java.io.File("../../shared/openapi.json").readText(Charsets.UTF_8),
         ).jsonObject
         val schemas = spec.getValue("components").jsonObject.getValue("schemas").jsonObject
         fun serverFields(name: String) =
@@ -160,7 +160,7 @@ class RoomReconClientTest {
 
     @Test
     fun `strict decoder parses backend golden_proposal_v1 json with zero unknown keys`() {
-        val golden = java.io.File("../services/room-recon/tests/golden_proposal_v1.json")
+        val golden = java.io.File("../../services/room-recon/tests/golden_proposal_v1.json")
         assertTrue(golden.exists(), "Expected backend golden proposal at ${golden.absolutePath}")
 
         val client = RoomReconClient(

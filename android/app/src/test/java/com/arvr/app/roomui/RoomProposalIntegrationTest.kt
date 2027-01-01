@@ -35,12 +35,12 @@ class RoomProposalIntegrationTest {
 
     @Test
     fun `decodes and merges real m4_room_1_5 proposal strictly and never returns CLEAR for 2_19m sofa`() {
-        verifyRealProposal(File("../benchmark_out/room_eval/m4_room_1_5/proposal.json"), "m4_room_1_5")
+        verifyRealProposal(File("../../benchmark_out/room_eval/m4_room_1_5/proposal.json"), "m4_room_1_5")
     }
 
     @Test
     fun `decodes and merges real m4_room_2_5 proposal strictly if present`() {
-        verifyRealProposal(File("../benchmark_out/room_eval/m4_room_2_5/proposal.json"), "m4_room_2_5")
+        verifyRealProposal(File("../../benchmark_out/room_eval/m4_room_2_5/proposal.json"), "m4_room_2_5")
     }
 
     @Test
