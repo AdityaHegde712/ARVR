@@ -2,6 +2,9 @@ import Foundation
 import XCTest
 @testable import RoomCore
 
+/// macOS has a Polygon of its own.
+private typealias Polygon = RoomCore.Polygon
+
 /// The fields the scan computer and Android added for furnished rooms.
 final class FurnishedScanTests: XCTestCase {
     func testScanWithFurnitureDetailsIsAcceptedAndKeepsThem() throws {
