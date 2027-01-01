@@ -354,7 +354,7 @@ class RoomEditorState(
     ): Placement {
         val current = layout
         val center = roomCenter(current)
-        val placement = Placement(
+        val requested = Placement(
             id = "place-${UUID.randomUUID().toString().take(8)}",
             modelId = model.id,
             x = x ?: center.first,
@@ -364,6 +364,7 @@ class RoomEditorState(
             bounds = bounds,
             assetSha256 = assetSha256,
         )
+        val placement = if (x == null && z == null) nearestFreeSpot(current, requested) else requested
         selectedPlacementId = placement.id
         selectedObstacleId = null
         commit(
@@ -374,6 +375,13 @@ class RoomEditorState(
         )
         return placement
     }
+
+    /** The spot closest to [wanted] that is not BLOCKED, or [wanted] itself if there is none nearby. */
+    private fun nearestFreeSpot(room: RoomLayout, wanted: Placement): Placement =
+        FREE_SPOT_OFFSETS.asSequence()
+            .map { (dx, dz) -> wanted.copy(x = wanted.x + dx, z = wanted.z + dz) }
+            .firstOrNull { evaluator.evaluate(room, it).verdict != FitVerdict.BLOCKED }
+            ?: wanted
 
     fun selectPlacement(id: String?) {
         selectedPlacementId = id?.takeIf { target -> layout.placements.any { it.id == target } }
@@ -396,17 +404,16 @@ class RoomEditorState(
     /**
      * Sweeps the selected placement toward ([targetX], [targetZ]).
      * On [FitVerdict.BLOCKED], stops at the last non-BLOCKED pose along the segment.
+     * A piece that already overlaps something can leave it by the side it is nearest to, but not go deeper or
+     * come out on the far side. A piece outside the room can come in.
      */
     fun moveSelected(targetX: Float, targetZ: Float): FitResult? {
         val current = selectedPlacement ?: return null
         val target = current.copy(x = targetX, z = targetZ)
-        val fullResult = evaluator.evaluateSweep(layout, current, target)
+        val stuck = isBlocked(current)
+        val fullResult = evaluator.evaluateSweep(layout, current, target, leavingOverlaps = stuck)
 
-        if (fullResult.verdict != FitVerdict.BLOCKED) {
-            commitPlacementReplacement(target)
-            activeFitResult = fullResult
-            return fullResult
-        }
+        if (fullResult.verdict != FitVerdict.BLOCKED) return commitMove(target, fullResult, stuck)
 
         // Binary search for the last non-BLOCKED prefix along [0, 1].
         var lo = 0.0
@@ -417,7 +424,7 @@ class RoomEditorState(
                 x = (current.x + (targetX - current.x) * mid).toFloat(),
                 z = (current.z + (targetZ - current.z) * mid).toFloat(),
             )
-            if (evaluator.evaluateSweep(layout, current, probe).verdict == FitVerdict.BLOCKED) {
+            if (evaluator.evaluateSweep(layout, current, probe, leavingOverlaps = stuck).verdict == FitVerdict.BLOCKED) {
                 hi = mid
             } else {
                 lo = mid
@@ -440,12 +447,21 @@ class RoomEditorState(
     fun rotateSelected(deltaDeg: Float): FitResult? {
         val current = selectedPlacement ?: return null
         val target = current.copy(yawDeg = current.yawDeg + deltaDeg)
-        val result = evaluator.evaluateSweep(layout, current, target)
-        if (result.verdict != FitVerdict.BLOCKED) {
-            commitPlacementReplacement(target)
-        }
+        val stuck = isBlocked(current)
+        val result = evaluator.evaluateSweep(layout, current, target, leavingOverlaps = stuck)
+        if (result.verdict != FitVerdict.BLOCKED) return commitMove(target, result, stuck)
         activeFitResult = result
         return result
+    }
+
+    private fun isBlocked(placement: Placement): Boolean =
+        fitResults[placement.id]?.verdict == FitVerdict.BLOCKED
+
+    private fun commitMove(to: Placement, sweep: FitResult, wasStuck: Boolean): FitResult? {
+        commitPlacementReplacement(to)
+        // That sweep allows for what the piece was stuck in, so only the new pose can say whether it is out.
+        activeFitResult = if (wasStuck) fitResults[to.id] else sweep
+        return activeFitResult
     }
 
     fun removeSelected() {
@@ -561,29 +577,39 @@ class RoomEditorState(
         return true
     }
 
+    /** Whether [proposal] is a complete, valid room on its own, so [replaceWithProposal] would take it. */
+    fun canReplaceWith(proposal: RoomProposal): Boolean =
+        RoomValidator.validate(replacementFor(proposal)).isValid
+
     /**
      * Replaces the current room shell cleanly with [proposal] (undoable).
      * Clears stale scale, unknown patches, hidden flags, and selection.
+     *
+     * Returns false and keeps the current room if the result would be invalid, as in [mergeProposal].
      */
-    fun replaceWithProposal(proposal: RoomProposal) {
-        val current = layout
+    fun replaceWithProposal(proposal: RoomProposal): Boolean {
+        val next = replacementFor(proposal)
+        if (!RoomValidator.validate(next).isValid) return false
         selectedPlacementId = null
         selectedObstacleId = null
         hiddenObstacleIds = emptySet()
+        commit(next)
+        return true
+    }
 
-        commit(
-            current.copy(
-                revision = current.revision + 1L,
-                corners = proposal.proposedCorners,
-                walls = proposal.proposedWalls,
-                openings = proposal.proposedOpenings,
-                obstacles = proposal.proposedObstacles,
-                ceilingHeight = proposal.ceilingHeight ?: current.ceilingHeight,
-                observedFloor = proposal.proposedObservedFloor,
-                scale = ScaleEvidence(),
-                unknownPatches = emptyList(),
-                reconstruction = proposal.reconstruction,
-            ),
+    private fun replacementFor(proposal: RoomProposal): RoomLayout {
+        val current = layout
+        return current.copy(
+            revision = current.revision + 1L,
+            corners = proposal.proposedCorners,
+            walls = proposal.proposedWalls,
+            openings = proposal.proposedOpenings,
+            obstacles = proposal.proposedObstacles,
+            ceilingHeight = proposal.ceilingHeight ?: current.ceilingHeight,
+            observedFloor = proposal.proposedObservedFloor,
+            scale = ScaleEvidence(),
+            unknownPatches = emptyList(),
+            reconstruction = proposal.reconstruction,
         )
     }
 
@@ -648,6 +674,13 @@ class RoomEditorState(
 
     companion object {
         const val DEFAULT_GONE_PATCH_MARGIN_M: Float = 0.05f
+
+        /** Offsets on a 0.25 m grid up to 3 m away, nearest first. */
+        private val FREE_SPOT_OFFSETS: List<Pair<Float, Float>> =
+            (-12..12).flatMap { ix -> (-12..12).map { iz -> ix to iz } }
+                .filter { (ix, iz) -> ix * ix + iz * iz <= 144 }
+                .sortedBy { (ix, iz) -> ix * ix + iz * iz }
+                .map { (ix, iz) -> ix * 0.25f to iz * 0.25f }
 
         fun createDefaultRectRoom(
             widthM: Float = 4.0f,

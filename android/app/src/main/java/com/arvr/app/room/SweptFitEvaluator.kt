@@ -28,11 +28,16 @@ class SweptFitEvaluator(
 
     /**
      * Evaluates a continuous motion from [start] to [end] (linear pivot drag + linear yaw unwrap).
+     *
+     * With [leavingOverlaps], something [start] already overlaps does not block a motion that takes the piece
+     * out of it: never deeper, and never out through the far side. Anything else still blocks. That answers
+     * whether the motion is allowed, not whether the piece fits at [end]: ask [evaluate] for that.
      */
     fun evaluateSweep(
         layout: RoomLayout,
         start: Placement,
         end: Placement,
+        leavingOverlaps: Boolean = false,
     ): FitResult {
         val blockReasons = mutableListOf<String>()
         val cautionReasons = mutableListOf<String>()
@@ -53,7 +58,7 @@ class SweptFitEvaluator(
         val sweepTop = max(startTop, endTop)
 
         // 1. Floor polygon containment (start & end) and wall edge intersection (swept).
-        checkRoomWallsAndContainment(layout, motion, effectiveMargin, blockReasons, cautionReasons)
+        checkRoomWallsAndContainment(layout, motion, effectiveMargin, leavingOverlaps, blockReasons, cautionReasons)
         checkWallAndCeilingEvidence(layout, cautionReasons)
 
         // 2. Observed floor coverage (empty = CAUTION, never assumed free).
@@ -79,7 +84,7 @@ class SweptFitEvaluator(
             }
             val isConfirmed = obstacle.evidence.review == Review.CONFIRMED
 
-            val hardHit = testSweepAgainstObb(motion, obsBox, obsUncertainty)
+            val hardHit = testHardContact(motion, obsBox, obsUncertainty, leavingOverlaps)
             if (hardHit == SweepOutcome.CONTACT) {
                 when {
                     obstacle.disposition == ObstacleDisposition.PLANNED_REMOVAL -> cautionReasons.add(
@@ -119,7 +124,7 @@ class SweptFitEvaluator(
             if (!bandsOverlap(sweepBottom, sweepTop, otherBottom, otherTop)) continue
 
             val otherBox = placementToObb(other)
-            when (testSweepAgainstObb(motion, otherBox, 0.0)) {
+            when (testHardContact(motion, otherBox, 0.0, leavingOverlaps)) {
                 SweepOutcome.CONTACT -> {
                     blockReasons.add("Collides with placed item '${other.id}'.")
                     continue
@@ -201,6 +206,7 @@ class SweptFitEvaluator(
         layout: RoomLayout,
         motion: SweepMotion,
         effectiveMargin: Double,
+        leavingOverlaps: Boolean,
         blockReasons: MutableList<String>,
         cautionReasons: MutableList<String>,
     ) {
@@ -213,6 +219,10 @@ class SweptFitEvaluator(
         // Ensure all corners of start and end poses are inside the outer polygon.
         val startObb = motion.obbAt(0.0)
         val endObb = motion.obbAt(1.0)
+        if (leavingOverlaps && !allCornersInside(startObb, polygon)) {
+            checkWallsComingIn(motion, polygon, blockReasons, cautionReasons)
+            return
+        }
         if (!allCornersInside(startObb, polygon) || !allCornersInside(endObb, polygon)) {
             blockReasons.add("Placement extends outside room floor polygon.")
         }
@@ -223,7 +233,7 @@ class SweptFitEvaluator(
             val b = polygon[(i + 1) % polygon.size]
             val edgeBox = segmentToObb(a.x.toDouble(), a.z.toDouble(), b.x.toDouble(), b.z.toDouble())
 
-            when (testSweepAgainstObb(motion, edgeBox, 0.0)) {
+            when (testHardContact(motion, edgeBox, 0.0, leavingOverlaps)) {
                 SweepOutcome.CONTACT -> {
                     blockReasons.add("Crosses room wall edge (${a.id}-${b.id}).")
                     continue
@@ -546,6 +556,142 @@ class SweptFitEvaluator(
     }
 
     /**
+     * Walls for a piece that starts (partly) outside. It may pass the walls it stands in, and no others. One
+     * that is clear of the room may also pass the walls it stands in when its centre comes in. A centre that
+     * is in stays in.
+     */
+    private fun checkWallsComingIn(
+        motion: SweepMotion,
+        polygon: List<Corner>,
+        blockReasons: MutableList<String>,
+        cautionReasons: MutableList<String>,
+    ) {
+        val travel = hypot(motion.endX - motion.startX, motion.endZ - motion.startZ) +
+            abs(motion.yawDeltaRad) * motion.maxCornerRadiusFromPivot
+        val steps = max(1, ceil(travel / ENTRY_STEP_M).toInt())
+        val centreIn = (0..steps).map { step ->
+            val obb = motion.obbAt(step.toDouble() / steps)
+            pointInPolygon(obb.cx, obb.cz, polygon)
+        }
+        val entry = centreIn.indexOf(true)
+        if (entry >= 0 && centreIn.drop(entry).contains(false)) {
+            blockReasons.add("Placement extends outside room floor polygon.")
+        }
+
+        val walls = polygon.indices.map { polygon[it] to polygon[(it + 1) % polygon.size] }
+        fun box(a: Corner, b: Corner) = segmentToObb(a.x.toDouble(), a.z.toDouble(), b.x.toDouble(), b.z.toDouble())
+        val startObb = motion.obbAt(0.0)
+        val standsInWall = walls.any { (a, b) -> overlapDepth(startObb, box(a, b)) > TOUCH_TOLERANCE_M }
+        val rest = when {
+            standsInWall -> motion
+            entry >= 0 -> motion.from(entry.toDouble() / steps)
+            else -> return
+        }
+        val restStart = rest.obbAt(0.0)
+        for ((a, b) in walls) {
+            val wall = box(a, b)
+            if (overlapDepth(restStart, wall) > TOUCH_TOLERANCE_M) continue
+            when (testHardContact(rest, wall, 0.0, leavingOverlaps = true)) {
+                SweepOutcome.CONTACT -> blockReasons.add("Crosses room wall edge (${a.id}-${b.id}).")
+                SweepOutcome.UNRESOLVED ->
+                    cautionReasons.add("Motion near wall edge (${a.id}-${b.id}) could not be resolved.")
+                SweepOutcome.SAFE -> Unit
+            }
+        }
+    }
+
+    /**
+     * Hard contact along [motion]. With [leavingOverlaps], a [target] the piece really stands in only allows a
+     * motion that [isLeaving] it. Touching it, or only being inside its uncertainty [inflation], is not standing
+     * in it: such a piece may slide along or away, but not get any closer.
+     */
+    private fun testHardContact(
+        motion: SweepMotion,
+        target: Obb2D,
+        inflation: Double,
+        leavingOverlaps: Boolean,
+    ): SweepOutcome {
+        val start = motion.obbAt(0.0)
+        if (!leavingOverlaps || !sweptObbIntersects(start, 0.0, 0.0, target, inflation)) {
+            return testSweepAgainstObb(motion, target, inflation)
+        }
+        val depth = overlapDepth(start, target)
+        if (depth > TOUCH_TOLERANCE_M) {
+            return if (isLeaving(motion, target)) SweepOutcome.SAFE else SweepOutcome.CONTACT
+        }
+        return testSweepAgainstObb(motion, target, -depth - ROUNDING_M)
+    }
+
+    /** Whether [motion] takes a piece that stands in [target] out of it, never deeper and never across it. */
+    private fun isLeaving(motion: SweepMotion, target: Obb2D): Boolean =
+        movesTowardNearSide(motion, target) && (motion.yawDeltaRad == 0.0 || neverTurnsDeeper(motion, target))
+
+    /**
+     * The shift of [motion] must not go against the side where the overlap is smallest, and the way out ahead
+     * must not be longer than the way out behind. The first alone would let a piece cross a long obstacle
+     * lengthwise. Differences under [TOUCH_TOLERANCE_M] count as equal, so a centred piece may leave either way.
+     */
+    private fun movesTowardNearSide(motion: SweepMotion, target: Obb2D): Boolean {
+        val dx = motion.endX - motion.startX
+        val dz = motion.endZ - motion.startZ
+        val distance = hypot(dx, dz)
+        if (distance <= EPS) return true
+
+        val overlaps = overlapsPerAxis(motion.obbAt(0.0), target)
+        val least = overlaps.minOf { it.depth }
+        var reducesLeast = false
+        var wayAhead = Double.POSITIVE_INFINITY
+        var wayBehind = Double.POSITIVE_INFINITY
+        for (overlap in overlaps) {
+            val speed = (dx * overlap.nx + dz * overlap.nz) / distance
+            val still = abs(speed) <= EPS
+            val outward = if (speed < 0.0) -overlap.offset else overlap.offset
+            if (overlap.depth <= least + TOUCH_TOLERANCE_M && (still || outward >= -TOUCH_TOLERANCE_M)) {
+                reducesLeast = true
+            }
+            if (still) continue
+            wayAhead = min(wayAhead, (overlap.reach - outward) / abs(speed))
+            wayBehind = min(wayBehind, (overlap.reach + outward) / abs(speed))
+        }
+        return reducesLeast && wayAhead <= wayBehind + TOUCH_TOLERANCE_M
+    }
+
+    /** Checks poses at most [TURN_STEP_M] of travel apart: the overlap may shrink but never grow back. */
+    private fun neverTurnsDeeper(motion: SweepMotion, target: Obb2D): Boolean {
+        val travel = hypot(motion.endX - motion.startX, motion.endZ - motion.startZ) +
+            abs(motion.yawDeltaRad) * motion.maxCornerRadiusFromPivot
+        val steps = ceil(travel / TURN_STEP_M)
+        // Absurd sizes could take forever to check; not knowing is not leaving.
+        if (steps > MAX_TURN_STEPS) return false
+        var least = overlapDepth(motion.obbAt(0.0), target)
+        for (step in 1..steps.toInt()) {
+            val depth = overlapDepth(motion.obbAt(step / steps), target)
+            if (depth > max(least, 0.0) + ROUNDING_M) return false
+            least = min(least, depth)
+        }
+        return true
+    }
+
+    /** How far [a] and [b] overlap along their best separating axis; negative is the gap between them. */
+    private fun overlapDepth(a: Obb2D, b: Obb2D): Double = overlapsPerAxis(a, b).minOf { it.depth }
+
+    private fun overlapsPerAxis(a: Obb2D, b: Obb2D): List<AxisOverlap> =
+        listOf(a.ux to a.uz, a.vx to a.vz, b.ux to b.uz, b.vx to b.vz).map { (nx, nz) ->
+            AxisOverlap(
+                nx = nx,
+                nz = nz,
+                offset = (a.cx - b.cx) * nx + (a.cz - b.cz) * nz,
+                reach = a.hx * abs(a.ux * nx + a.uz * nz) + a.hz * abs(a.vx * nx + a.vz * nz) +
+                    b.hx * abs(b.ux * nx + b.uz * nz) + b.hz * abs(b.vx * nx + b.vz * nz),
+            )
+        }
+
+    /** Two boxes seen along axis ([nx], [nz]): how far apart their centres are, and how far both reach. */
+    private class AxisOverlap(val nx: Double, val nz: Double, val offset: Double, val reach: Double) {
+        val depth: Double = reach - abs(offset)
+    }
+
+    /**
      * Exact continuous translating 2D SAT for pure translation, or recursive angular bisection
      * for combined translation + yaw.
      */
@@ -799,8 +945,8 @@ class SweptFitEvaluator(
     }
 
     internal class SweepMotion(
-        start: Placement,
-        end: Placement,
+        private val start: Placement,
+        private val end: Placement,
     ) {
         val startX: Double = start.x.toDouble()
         val startZ: Double = start.z.toDouble()
@@ -830,6 +976,13 @@ class SweptFitEvaluator(
 
         fun pivotAt(t: Double): Pair<Double, Double> =
             Pair(startX + (endX - startX) * t, startZ + (endZ - startZ) * t)
+
+        /** The part of this motion from [t] on. */
+        fun from(t: Double): SweepMotion {
+            val (x, z) = pivotAt(t)
+            val yaw = start.yawDeg + (end.yawDeg - start.yawDeg) * t
+            return SweepMotion(start.copy(x = x.toFloat(), z = z.toFloat(), yawDeg = yaw.toFloat()), end)
+        }
 
         fun yawAt(t: Double): Double = yawStartRad + yawDeltaRad * t
 
@@ -868,11 +1021,16 @@ class SweptFitEvaluator(
         const val MAX_BISECTION_DEPTH: Int = 20
         const val MIN_ANGULAR_DISPLACEMENT_M: Double = 0.001
         const val DOOR_HALF_THICKNESS_M: Double = 0.02
+        const val TOUCH_TOLERANCE_M: Double = 0.001
+        const val ENTRY_STEP_M: Double = 0.02
+        const val TURN_STEP_M: Double = 0.001
+        const val MAX_TURN_STEPS: Double = 20_000.0
         const val OBSERVED_FLOOR_GRID_STEP_M: Double = 0.05
         const val MAX_OBSERVED_FLOOR_TIME_STEPS: Int = 200
         const val DELIVERY_PATH_UNCHECKED: String = "Delivery path unchecked."
         const val CLEAR_DISABLED_REASON: String = "CLEAR verdicts are disabled pending validation."
         const val UNKNOWN_PATCH_REASON: String = "Footprint crosses UNKNOWN area where a removed item stood."
         private const val EPS = 1e-9
+        private const val ROUNDING_M = 1e-10
     }
 }
