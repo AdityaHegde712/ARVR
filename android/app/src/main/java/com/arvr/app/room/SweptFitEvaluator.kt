@@ -220,9 +220,7 @@ class SweptFitEvaluator(
         val startObb = motion.obbAt(0.0)
         val endObb = motion.obbAt(1.0)
         if (leavingOverlaps && !allCornersInside(startObb, polygon)) {
-            // A piece that is (partly) outside has to cross a wall to get in. Once it is in, walls block again.
-            val inside = motionOnceInside(motion, polygon) ?: return
-            checkRoomWallsAndContainment(layout, inside, effectiveMargin, false, blockReasons, cautionReasons)
+            checkWallsComingIn(motion, polygon, blockReasons, cautionReasons)
             return
         }
         if (!allCornersInside(startObb, polygon) || !allCornersInside(endObb, polygon)) {
@@ -557,22 +555,46 @@ class SweptFitEvaluator(
         return worst
     }
 
-    /** The rest of [motion] from the first pose that is completely inside [polygon], or null if none is. */
-    private fun motionOnceInside(motion: SweepMotion, polygon: List<Corner>): SweepMotion? {
+    /**
+     * Walls for a piece that starts (partly) outside. It may pass the walls it stands in, and no others. One
+     * that is clear of the room may also pass the walls it stands in when its centre comes in. A centre that
+     * is in stays in.
+     */
+    private fun checkWallsComingIn(
+        motion: SweepMotion,
+        polygon: List<Corner>,
+        blockReasons: MutableList<String>,
+        cautionReasons: MutableList<String>,
+    ) {
         val travel = hypot(motion.endX - motion.startX, motion.endZ - motion.startZ) +
             abs(motion.yawDeltaRad) * motion.maxCornerRadiusFromPivot
         val steps = max(1, ceil(travel / ENTRY_STEP_M).toInt())
-        return (1..steps).asSequence()
-            .map { motion.from(it.toDouble() / steps) }
-            .firstOrNull { rest ->
-                val obb = rest.obbAt(0.0)
-                allCornersInside(obb, polygon) && polygon.indices.none { i ->
-                    val a = polygon[i]
-                    val b = polygon[(i + 1) % polygon.size]
-                    val edge = segmentToObb(a.x.toDouble(), a.z.toDouble(), b.x.toDouble(), b.z.toDouble())
-                    sweptObbIntersects(obb, 0.0, 0.0, edge, 0.0)
-                }
+        val centreIn = (0..steps).map { step ->
+            val obb = motion.obbAt(step.toDouble() / steps)
+            pointInPolygon(obb.cx, obb.cz, polygon)
+        }
+        val entry = centreIn.indexOf(true)
+        if (entry >= 0 && centreIn.drop(entry).contains(false)) {
+            blockReasons.add("Placement extends outside room floor polygon.")
+        }
+
+        val walls = polygon.indices.map { polygon[it] to polygon[(it + 1) % polygon.size] }
+        fun box(a: Corner, b: Corner) = segmentToObb(a.x.toDouble(), a.z.toDouble(), b.x.toDouble(), b.z.toDouble())
+        val startObb = motion.obbAt(0.0)
+        val standsInWall = walls.any { (a, b) -> overlapDepth(startObb, box(a, b)) > TOUCH_TOLERANCE_M }
+        val rest = when {
+            standsInWall -> motion
+            entry >= 0 -> motion.from(entry.toDouble() / steps)
+            else -> return
+        }
+        for ((a, b) in walls) {
+            when (testHardContact(rest, box(a, b), 0.0, leavingOverlaps = true)) {
+                SweepOutcome.CONTACT -> blockReasons.add("Crosses room wall edge (${a.id}-${b.id}).")
+                SweepOutcome.UNRESOLVED ->
+                    cautionReasons.add("Motion near wall edge (${a.id}-${b.id}) could not be resolved.")
+                SweepOutcome.SAFE -> Unit
             }
+        }
     }
 
     /**

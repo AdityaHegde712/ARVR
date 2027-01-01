@@ -209,6 +209,62 @@ class RoomRecoveryTest {
     }
 
     @Test
+    fun `furniture outside the room can be dragged in by small finger steps`() {
+        val state = RoomEditorState(room(listOf(chairAt(-1f, -2f))))
+        state.selectPlacement("chair")
+        for (step in 1..40) state.moveSelected(-1f + step * 0.05f, -2f)
+        assertEquals(1f, state.chair().x, 1e-4f)
+        assertNotEquals(FitVerdict.BLOCKED, state.activeFitResult?.verdict)
+    }
+
+    @Test
+    fun `a piece standing across one wall can slide along it but not through the next one`() {
+        // Centre just inside, centre just outside, across the corner, and coming from beyond the corner.
+        for ((x, z) in listOf(1f to -0.1f, 1f to 0.1f, -0.1f to -0.1f, -2f to -0.1f)) {
+            val state = RoomEditorState(room(listOf(chairAt(x, z))))
+            state.selectPlacement("chair")
+            repeat(5) { state.moveSelected(6f, z) }
+            assertTrue(state.chair().x in 4.7f..4.7511f, "start $x, $z ended at x=${state.chair().x}")
+
+            state.moveSelected(2f, -2f)
+            assertEquals(2f, state.chair().x, "start $x, $z is stuck")
+            assertNotEquals(FitVerdict.BLOCKED, state.activeFitResult?.verdict)
+        }
+    }
+
+    @Test
+    fun `random pushing never takes a piece out of the room again, also in an L-shaped room`() {
+        val lShape = listOf(
+            Corner("c0", 0f, 0f), Corner("c1", 5f, 0f), Corner("c2", 5f, -2f),
+            Corner("c3", 2.5f, -2f), Corner("c4", 2.5f, -4f), Corner("c5", 0f, -4f),
+        )
+        fun inL(x: Float, z: Float) = x in 0f..5f && z in -4f..0f && !(x > 2.5f && z < -2f)
+        fun inRect(x: Float, z: Float) = x in 0f..5f && z in -4f..0f
+        val walls = lShape.indices.map { Wall("w$it", lShape[it].id, lShape[(it + 1) % lShape.size].id, confirmed) }
+        val rooms = listOf(
+            room() to ::inRect,
+            room().copy(corners = lShape, walls = walls, openings = emptyList(), observedFloor = emptyList()) to ::inL,
+        )
+        val random = kotlin.random.Random(11)
+        for ((layout, inside) in rooms) repeat(60) { round ->
+            val start = chairAt(random.nextFloat() * 7f - 1f, 1f - random.nextFloat() * 6f)
+            val state = RoomEditorState(layout.copy(placements = listOf(start)))
+            state.selectPlacement("chair")
+            var wasIn = inside(start.x, start.z)
+            repeat(60) {
+                if (random.nextInt(4) == 0) {
+                    state.rotateSelected(if (random.nextBoolean()) 15f else -15f)
+                } else {
+                    state.moveSelected(random.nextFloat() * 9f - 2f, 2f - random.nextFloat() * 8f)
+                }
+                val isIn = inside(state.chair().x, state.chair().z)
+                assertTrue(isIn || !wasIn, "round $round: left the room at ${state.chair().x}, ${state.chair().z}")
+                wasIn = isIn
+            }
+        }
+    }
+
+    @Test
     fun `standing in an obstacle's uncertainty margin is not standing in the obstacle`() {
         val unsure = box("bed", 3f, -2f).let { it.copy(evidence = it.evidence.copy(uncertaintyM = 0.1f)) }
         val state = RoomEditorState(room(listOf(chairAt(2.2f, -2f)), listOf(unsure)))
