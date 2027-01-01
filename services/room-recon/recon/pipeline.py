@@ -5,6 +5,7 @@ import hashlib
 import subprocess
 import time
 import uuid
+from functools import lru_cache
 from pathlib import Path
 from typing import Protocol
 
@@ -53,19 +54,40 @@ def _float32(value):
 class MapAnythingRunner:
     def __init__(self, warm_runs: int = 0):
         self.warm_runs = warm_runs
+        self.model = None
+        self.weights = None
 
-    def run(self, photos: list[Path]) -> tuple[list[dict], dict]:
+    def load(self) -> None:
+        """Put the model on the GPU, again only if the weight file changed, so provenance matches it."""
+        weights = weight_sha256()
+        if self.model is not None and self.weights == weights:
+            return
+        self.model = None
         import torch
         from mapanything.models import MapAnything
-        from mapanything.utils.image import load_images
 
-        start = time.perf_counter()
         model = MapAnything.from_pretrained(MODEL, revision=REVISION).eval()
         for trunk in (model.encoder, model.info_sharing):
             trunk.to(torch.bfloat16)
             trunk.register_forward_hook(lambda _module, _inputs, output: _float32(output))
         model.to("cuda")
         torch.cuda.synchronize()
+        self.model = model
+        self.weights = weights
+
+    def release_cache(self) -> None:
+        """Free cached activations between jobs; the weights stay on the GPU."""
+        import torch
+
+        torch.cuda.empty_cache()
+
+    def run(self, photos: list[Path]) -> tuple[list[dict], dict]:
+        import torch
+        from mapanything.utils.image import load_images
+
+        weight_sha256()  # Cached here so load_s does not include hashing.
+        start = time.perf_counter()
+        self.load()
         load_s = time.perf_counter() - start
         views = load_images([str(photo) for photo in photos])
         torch.cuda.reset_peak_memory_stats()
@@ -75,7 +97,7 @@ class MapAnythingRunner:
             del predictions
             torch.cuda.synchronize()
             start = time.perf_counter()
-            predictions = model.infer([dict(view) for view in views], memory_efficient_inference=True, minibatch_size=1, use_amp=True, amp_dtype="bf16")
+            predictions = self.model.infer([dict(view) for view in views], memory_efficient_inference=True, minibatch_size=1, use_amp=True, amp_dtype="bf16")
             torch.cuda.synchronize()
             timings.append(time.perf_counter() - start)
         return predictions, {"load_s": load_s, "inference_s": timings[0],
@@ -85,19 +107,37 @@ class MapAnythingRunner:
                              "peak_reserved_mib": torch.cuda.max_memory_reserved() / 1024**2}
 
 
-def provenance(job_id: str) -> tuple[ReconstructionRef, bool]:
-    from huggingface_hub import hf_hub_download
-
-    path = Path(hf_hub_download(MODEL, "model.safetensors", revision=REVISION, local_files_only=True))
+@lru_cache(maxsize=1)
+def _file_sha256(path: Path, size: int, mtime_ns: int) -> str:
+    """Size and mtime are cache keys, so a replaced file is hashed again."""
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(8 * 1024 * 1024), b""):
             digest.update(block)
+    return digest.hexdigest()
+
+
+def weight_sha256() -> str:
+    from huggingface_hub import hf_hub_download
+
+    path = Path(hf_hub_download(MODEL, "model.safetensors", revision=REVISION, local_files_only=True))
+    stat = path.stat()
+    return _file_sha256(path, stat.st_size, stat.st_mtime_ns)
+
+
+@lru_cache(maxsize=1)
+def code_state() -> tuple[str, bool]:
+    """Commit and dirty flag, read once: a long-lived process keeps running the code it started with."""
     root = Path(__file__).resolve().parents[3]
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
     status = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=normal"], cwd=root, text=True, stderr=subprocess.DEVNULL)
+    return commit, bool(status.strip())
+
+
+def provenance(job_id: str) -> tuple[ReconstructionRef, bool]:
+    commit, dirty = code_state()
     return ReconstructionRef(jobId=job_id, codeCommit=commit, modelId=MODEL,
-                             weightRevision=REVISION, weightSha256=digest.hexdigest()), bool(status.strip())
+                             weightRevision=REVISION, weightSha256=weight_sha256()), dirty
 
 
 def prediction_mask(prediction: dict, relaxed: bool = False) -> tuple[np.ndarray, float | None]:

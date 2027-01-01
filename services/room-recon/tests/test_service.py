@@ -3,14 +3,13 @@ import json
 import threading
 import time
 
-import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
 from recon.app import create_app
 from recon.pipeline import sanitize_image
 from recon.schemas import ErrorCode, ReconstructionRef, RoomProposal
-from recon.worker import main as run_worker
+from recon.worker import run_job
 
 
 def image_bytes():
@@ -31,9 +30,18 @@ class FakeProcess:
     def __init__(self, *args, **kwargs):
         self.event = threading.Event()
         self.returncode = None
+        self.reply = ""
+        self.stdin = io.StringIO()
+        self.stdout = self
+
+    def readline(self):
+        self.event.wait(5)
+        return self.reply
+
+    def poll(self):
+        return self.returncode
 
     def wait(self):
-        self.event.wait(5)
         return self.returncode
 
     def terminate(self):
@@ -90,8 +98,7 @@ def test_worker_writes_typed_failure(tmp_path, monkeypatch):
     def fail(*args):
         raise ValueError("NO_FLOOR_FOUND")
     monkeypatch.setattr("recon.worker.reconstruct", fail)
-    with pytest.raises(SystemExit):
-        run_worker(tmp_path)
+    assert run_job(tmp_path, None) == "NO_FLOOR_FOUND"
     assert json.loads((tmp_path / "error.json").read_text(encoding="utf-8"))["code"] == "NO_FLOOR_FOUND"
 
 
@@ -107,7 +114,7 @@ def test_successful_job_removes_photos_and_serves_result(tmp_path, monkeypatch):
     job_id = client.post("/v1/reconstructions", files=files, data={"metadata": "{}"}, headers={"Idempotency-Key": "success"}).json()["job_id"]
     folder = tmp_path / job_id
     (folder / "result.json").write_text(example_proposal().model_dump_json(), encoding="utf-8")
-    processes[0].returncode = 0
+    processes[0].reply = "ok\n"
     processes[0].event.set()
     for _ in range(100):
         status = client.get(f"/v1/reconstructions/{job_id}").json()["status"]

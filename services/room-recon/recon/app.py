@@ -5,6 +5,7 @@ import os
 import secrets
 import subprocess
 import time
+from contextlib import asynccontextmanager
 from functools import lru_cache
 from importlib.util import find_spec
 from pathlib import Path
@@ -75,7 +76,16 @@ def model_ready() -> bool:
 
 
 def create_app(root: Path | None = None, token: str | None = None) -> FastAPI:
-    app = FastAPI(title="Room Reconstruction", version="1.0",
+    @asynccontextmanager
+    async def lifespan(app):
+        if model_ready():
+            app.state.store.warm()
+        try:
+            yield
+        finally:
+            app.state.store.close()
+
+    app = FastAPI(title="Room Reconstruction", version="1.0", lifespan=lifespan,
                   responses={401: {"model": Detail}, 422: {"model": Detail}})
     app.add_middleware(UploadLimit)
     app.state.store = JobStore(root or Path(__file__).resolve().parent.parent / "runtime")
