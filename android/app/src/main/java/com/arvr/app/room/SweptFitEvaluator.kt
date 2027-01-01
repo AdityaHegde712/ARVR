@@ -219,8 +219,12 @@ class SweptFitEvaluator(
         // Ensure all corners of start and end poses are inside the outer polygon.
         val startObb = motion.obbAt(0.0)
         val endObb = motion.obbAt(1.0)
-        // A piece that is already (partly) outside has to cross a wall to get back in.
-        if (leavingOverlaps && !allCornersInside(startObb, polygon)) return
+        if (leavingOverlaps && !allCornersInside(startObb, polygon)) {
+            // A piece that is (partly) outside has to cross a wall to get in. Once it is in, walls block again.
+            val inside = motionOnceInside(motion, polygon) ?: return
+            checkRoomWallsAndContainment(layout, inside, effectiveMargin, false, blockReasons, cautionReasons)
+            return
+        }
         if (!allCornersInside(startObb, polygon) || !allCornersInside(endObb, polygon)) {
             blockReasons.add("Placement extends outside room floor polygon.")
         }
@@ -553,10 +557,28 @@ class SweptFitEvaluator(
         return worst
     }
 
+    /** The rest of [motion] from the first pose that is completely inside [polygon], or null if none is. */
+    private fun motionOnceInside(motion: SweepMotion, polygon: List<Corner>): SweepMotion? {
+        val travel = hypot(motion.endX - motion.startX, motion.endZ - motion.startZ) +
+            abs(motion.yawDeltaRad) * motion.maxCornerRadiusFromPivot
+        val steps = max(1, ceil(travel / ENTRY_STEP_M).toInt())
+        return (1..steps).asSequence()
+            .map { motion.from(it.toDouble() / steps) }
+            .firstOrNull { rest ->
+                val obb = rest.obbAt(0.0)
+                allCornersInside(obb, polygon) && polygon.indices.none { i ->
+                    val a = polygon[i]
+                    val b = polygon[(i + 1) % polygon.size]
+                    val edge = segmentToObb(a.x.toDouble(), a.z.toDouble(), b.x.toDouble(), b.z.toDouble())
+                    sweptObbIntersects(obb, 0.0, 0.0, edge, 0.0)
+                }
+            }
+    }
+
     /**
-     * Hard contact along [motion]. With [leavingOverlaps], a [target] the piece already sits in is ignored.
-     * Merely touching it is not sitting in it: otherwise a piece pushed against a wall could slip through.
-     * A touching piece may slide away, but never more than [TOUCH_TOLERANCE_M] further in.
+     * Hard contact along [motion]. With [leavingOverlaps], a [target] the piece really stands in is ignored.
+     * Touching it, or only being inside its uncertainty [inflation], is not standing in it: such a piece may
+     * slide along or away, but not get any closer. Otherwise it could be pushed straight through.
      */
     private fun testHardContact(
         motion: SweepMotion,
@@ -568,9 +590,19 @@ class SweptFitEvaluator(
         if (!leavingOverlaps || !sweptObbIntersects(start, 0.0, 0.0, target, inflation)) {
             return testSweepAgainstObb(motion, target, inflation)
         }
-        val touching = inflation - TOUCH_TOLERANCE_M
-        if (sweptObbIntersects(start, 0.0, 0.0, target, touching)) return SweepOutcome.SAFE
-        return testSweepAgainstObb(motion, target, touching)
+        val depth = overlapDepth(start, target)
+        if (depth > TOUCH_TOLERANCE_M) return SweepOutcome.SAFE
+        return testSweepAgainstObb(motion, target, -depth - ROUNDING_M)
+    }
+
+    /** How far [a] and [b] overlap along their best separating axis; negative is the gap between them. */
+    private fun overlapDepth(a: Obb2D, b: Obb2D): Double {
+        val axes = listOf(a.ux to a.uz, a.vx to a.vz, b.ux to b.uz, b.vx to b.vz)
+        return axes.minOf { (nx, nz) ->
+            a.hx * abs(a.ux * nx + a.uz * nz) + a.hz * abs(a.vx * nx + a.vz * nz) +
+                b.hx * abs(b.ux * nx + b.uz * nz) + b.hz * abs(b.vx * nx + b.vz * nz) -
+                abs((a.cx - b.cx) * nx + (a.cz - b.cz) * nz)
+        }
     }
 
     /**
@@ -827,8 +859,8 @@ class SweptFitEvaluator(
     }
 
     internal class SweepMotion(
-        start: Placement,
-        end: Placement,
+        private val start: Placement,
+        private val end: Placement,
     ) {
         val startX: Double = start.x.toDouble()
         val startZ: Double = start.z.toDouble()
@@ -858,6 +890,13 @@ class SweptFitEvaluator(
 
         fun pivotAt(t: Double): Pair<Double, Double> =
             Pair(startX + (endX - startX) * t, startZ + (endZ - startZ) * t)
+
+        /** The part of this motion from [t] on. */
+        fun from(t: Double): SweepMotion {
+            val (x, z) = pivotAt(t)
+            val yaw = start.yawDeg + (end.yawDeg - start.yawDeg) * t
+            return SweepMotion(start.copy(x = x.toFloat(), z = z.toFloat(), yawDeg = yaw.toFloat()), end)
+        }
 
         fun yawAt(t: Double): Double = yawStartRad + yawDeltaRad * t
 
@@ -897,11 +936,13 @@ class SweptFitEvaluator(
         const val MIN_ANGULAR_DISPLACEMENT_M: Double = 0.001
         const val DOOR_HALF_THICKNESS_M: Double = 0.02
         const val TOUCH_TOLERANCE_M: Double = 0.001
+        const val ENTRY_STEP_M: Double = 0.02
         const val OBSERVED_FLOOR_GRID_STEP_M: Double = 0.05
         const val MAX_OBSERVED_FLOOR_TIME_STEPS: Int = 200
         const val DELIVERY_PATH_UNCHECKED: String = "Delivery path unchecked."
         const val CLEAR_DISABLED_REASON: String = "CLEAR verdicts are disabled pending validation."
         const val UNKNOWN_PATCH_REASON: String = "Footprint crosses UNKNOWN area where a removed item stood."
         private const val EPS = 1e-9
+        private const val ROUNDING_M = 1e-10
     }
 }

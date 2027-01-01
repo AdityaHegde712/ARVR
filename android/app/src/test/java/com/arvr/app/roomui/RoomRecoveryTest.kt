@@ -12,6 +12,7 @@ import com.arvr.app.room.Review
 import com.arvr.app.room.RoomLayout
 import com.arvr.app.room.RoomProposal
 import com.arvr.app.room.Source
+import com.arvr.app.room.SweptFitEvaluator
 import com.arvr.app.room.Wall
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -191,6 +192,63 @@ class RoomRecoveryTest {
 
         assertEquals(FitVerdict.BLOCKED, state.moveSelected(1f, 0.5f)?.verdict)
         assertTrue(state.chair().x > 3.24f, "went out through the wall: x=${state.chair().x}")
+    }
+
+    @Test
+    fun `a piece partly or fully outside comes in but never goes through the opposite wall`() {
+        for (startX in listOf(-0.1f, -2f)) {
+            val state = RoomEditorState(room(listOf(chairAt(startX, -2f))))
+            state.selectPlacement("chair")
+            assertEquals(FitVerdict.BLOCKED, state.moveSelected(6f, -2f)?.verdict)
+            assertTrue(state.chair().x in 4.7f..4.7501f, "start $startX ended at x=${state.chair().x}")
+
+            state.moveSelected(2f, -2f)
+            assertEquals(2f, state.chair().x)
+            assertNotEquals(FitVerdict.BLOCKED, state.activeFitResult?.verdict)
+        }
+    }
+
+    @Test
+    fun `standing in an obstacle's uncertainty margin is not standing in the obstacle`() {
+        val unsure = box("bed", 3f, -2f).let { it.copy(evidence = it.evidence.copy(uncertaintyM = 0.1f)) }
+        val state = RoomEditorState(room(listOf(chairAt(2.2f, -2f)), listOf(unsure)))
+        state.selectPlacement("chair")
+        assertEquals(FitVerdict.BLOCKED, state.activeFitResult?.verdict)
+
+        repeat(20) { state.moveSelected(4.5f, -2f) }
+        assertTrue(state.chair().x < 2.2011f, "got closer to the bed: x=${state.chair().x}")
+        state.moveSelected(2.2f, -3.3f)
+        assertEquals(-3.3f, state.chair().z, "cannot slide along the bed")
+        state.moveSelected(1f, -2f)
+        assertEquals(1f, state.chair().x)
+        assertNotEquals(FitVerdict.BLOCKED, state.activeFitResult?.verdict)
+    }
+
+    @Test
+    fun `random pushing and turning never gets a free piece into anything`() {
+        val random = kotlin.random.Random(7)
+        repeat(40) { round ->
+            val bed = box("bed", 3f, -2f, w = 1f, d = 1.4f)
+                .let { it.copy(yawDeg = random.nextInt(0, 90).toFloat(), evidence = it.evidence.copy(uncertaintyM = 0.1f)) }
+            // Starts 0.02 to 0.5 m from the left wall, always clear of the bed itself.
+            val start = chairAt(0.27f + random.nextFloat() * 0.48f, -0.3f - random.nextFloat() * 3.4f)
+            val state = RoomEditorState(room(listOf(start), listOf(bed)))
+            state.selectPlacement("chair")
+            repeat(60) {
+                if (random.nextInt(4) == 0) {
+                    state.rotateSelected(if (random.nextBoolean()) 15f else -15f)
+                } else {
+                    state.moveSelected(random.nextFloat() * 9f - 2f, 2f - random.nextFloat() * 8f)
+                }
+                val exact = state.layout.copy(obstacles = listOf(bed.copy(evidence = confirmed)))
+                val slightlySmaller = state.chair().copy(bounds = ModelBounds(-0.248f, 0f, -0.248f, 0.248f, 0.8f, 0.248f))
+                assertNotEquals(
+                    FitVerdict.BLOCKED,
+                    SweptFitEvaluator().evaluate(exact, slightlySmaller).verdict,
+                    "round $round: chair at ${state.chair().x}, ${state.chair().z}, yaw ${state.chair().yawDeg}",
+                )
+            }
+        }
     }
 
     @Test
