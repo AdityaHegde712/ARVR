@@ -9,6 +9,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,6 +37,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -140,6 +142,8 @@ fun RoomViewportScreen(
     var showReconDialog by remember { mutableStateOf(false) }
     var showMinimap by remember { mutableStateOf(true) }
     var showWalls by remember { mutableStateOf(true) }
+    var navMode by remember { mutableStateOf(NavMode.ORBIT) }
+    val currentNavMode by rememberUpdatedState(navMode)
     var activeShellBounds by remember { mutableStateOf<ShellBounds?>(null) }
     var showItemsMenu by remember { mutableStateOf(false) }
     var showDispositionDialog by remember { mutableStateOf(false) }
@@ -309,10 +313,14 @@ fun RoomViewportScreen(
                 val maxX = floorXs.max()
                 val minZ = floorZs.min()
                 val maxZ = floorZs.max()
-                key("floor-slab") {
+                val fw = (maxX - minX).coerceAtLeast(0.5f)
+                val fd = (maxZ - minZ).coerceAtLeast(0.5f)
+                val fcx = 0.5f * (minX + maxX)
+                val fcz = 0.5f * (minZ + maxZ)
+                key("floor-$fw-$fd-$fcx-$fcz") {
                     CubeNode(
-                        size = Float3((maxX - minX).coerceAtLeast(0.5f), 0.04f, (maxZ - minZ).coerceAtLeast(0.5f)),
-                        center = Float3(0.5f * (minX + maxX), -0.02f, 0.5f * (minZ + maxZ)),
+                        size = Float3(fw, 0.04f, fd),
+                        position = Float3(fcx, -0.02f, fcz),
                         materialInstance = if (layout.observedFloor.isNotEmpty()) observedFloorMat else floorMat,
                     )
                 }
@@ -531,8 +539,8 @@ fun RoomViewportScreen(
                                 } else {
                                     val pinchDelta = kotlin.math.abs(dist - lastPinchDist)
                                     val panDelta = hypot((cx - lastCentroidX).toDouble(), (cy - lastCentroidY).toDouble()).toFloat()
-                                    if (pinchDelta > 2f) {
-                                        // Prefer pinch zoom: end any active grabBegin pan first.
+                                    if (pinchDelta > 2f && !(panDelta > 3f && pinchDelta <= 8f)) {
+                                        // Prefer pinch zoom when distance change dominates.
                                         if (panActive) {
                                             cameraManipulator.grabEnd()
                                             panActive = false
@@ -545,8 +553,8 @@ fun RoomViewportScreen(
                                         lastPinchDist = dist
                                         lastCentroidX = cx
                                         lastCentroidY = cy
-                                    } else if (panDelta > 2f) {
-                                        // Near-constant finger distance: pan with centroid motion.
+                                    } else if (panDelta > 3f && pinchDelta <= 8f) {
+                                        // Natural 2-finger drag with small distance drift pans cleanly.
                                         if (scrollActive) {
                                             cameraManipulator.scrollEnd()
                                             scrollActive = false
@@ -587,13 +595,21 @@ fun RoomViewportScreen(
                                     }
                                     p.consume()
                                 } else if (mode == GestureMode.PENDING_ORBIT && totalMoved > 12f) {
-                                    if (!orbitActive) {
-                                        orbitAnchorY = p.position.y
-                                        cameraManipulator.grabBegin(p.position.x.toInt(), p.position.y.toInt(), false)
-                                        orbitActive = true
+                                    if (currentNavMode == NavMode.PAN) {
+                                        if (!orbitActive) {
+                                            cameraManipulator.grabBegin(p.position.x.toInt(), p.position.y.toInt(), true)
+                                            orbitActive = true
+                                        }
+                                        cameraManipulator.grabUpdate(p.position.x.toInt(), p.position.y.toInt())
+                                    } else {
+                                        if (!orbitActive) {
+                                            orbitAnchorY = p.position.y
+                                            cameraManipulator.grabBegin(p.position.x.toInt(), p.position.y.toInt(), false)
+                                            orbitActive = true
+                                        }
+                                        val invY = (2f * orbitAnchorY - p.position.y).toInt()
+                                        cameraManipulator.grabUpdate(p.position.x.toInt(), invY)
                                     }
-                                    val invY = (2f * orbitAnchorY - p.position.y).toInt()
-                                    cameraManipulator.grabUpdate(p.position.x.toInt(), invY)
                                     p.consume()
                                 }
                             }
@@ -647,42 +663,68 @@ fun RoomViewportScreen(
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth().border(1.dp, HudBorder, RoundedCornerShape(10.dp)),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                val compactPad = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp),
                 ) {
-                    FitVerdictPill(activeFit?.verdict)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(enabled = editorState.canUndo, onClick = { editorState.undo(); stateTick += 1 }) {
-                            Text("Undo", fontSize = 12.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        FitVerdictPill(activeFit?.verdict)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            TextButton(
+                                enabled = editorState.canUndo,
+                                contentPadding = compactPad,
+                                onClick = { editorState.undo(); stateTick += 1 },
+                            ) { Text("↶", fontSize = 18.sp) }
+                            TextButton(
+                                enabled = editorState.canRedo,
+                                contentPadding = compactPad,
+                                onClick = { editorState.redo(); stateTick += 1 },
+                            ) { Text("↷", fontSize = 18.sp) }
+                            TextButton(
+                                contentPadding = compactPad,
+                                onClick = { showRoomSetup = true },
+                            ) { Text("Room", fontSize = 12.sp, maxLines = 1) }
+                            TextButton(
+                                contentPadding = compactPad,
+                                onClick = { editingObstacle = null; showObstacleDialog = true },
+                            ) { Text("+Box", fontSize = 12.sp, maxLines = 1) }
+                            TextButton(
+                                contentPadding = compactPad,
+                                onClick = { showReconDialog = true },
+                            ) { Text("Scan", fontSize = 12.sp, maxLines = 1, fontWeight = FontWeight.SemiBold) }
                         }
-                        TextButton(enabled = editorState.canRedo, onClick = { editorState.redo(); stateTick += 1 }) {
-                            Text("Redo", fontSize = 12.sp)
-                        }
-                        TextButton(onClick = { showRoomSetup = true }) {
-                            Text("Room", fontSize = 12.sp)
-                        }
-                        TextButton(onClick = { editingObstacle = null; showObstacleDialog = true }) {
-                            Text("+Box", fontSize = 12.sp)
-                        }
-                        TextButton(onClick = { showReconDialog = true }) {
-                            Text("Scan", fontSize = 12.sp)
-                        }
-                        TextButton(onClick = { showItemsMenu = !showItemsMenu }) {
-                            Text("Items", fontSize = 12.sp, color = if (showItemsMenu) AccentBlue else HudText)
-                        }
-                        TextButton(onClick = { showWalls = !showWalls }) {
-                            Text("Walls", fontSize = 12.sp, color = if (showWalls) AccentBlue else HudMuted)
-                        }
-                        TextButton(onClick = { showMinimap = !showMinimap }) {
-                            Text("Map", fontSize = 12.sp, color = if (showMinimap) AccentBlue else HudMuted)
-                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                    ) {
                         TextButton(
+                            contentPadding = compactPad,
+                            onClick = { showItemsMenu = !showItemsMenu },
+                        ) { Text("Items", fontSize = 12.sp, maxLines = 1, color = if (showItemsMenu) AccentBlue else HudText) }
+                        TextButton(
+                            contentPadding = compactPad,
+                            onClick = { showWalls = !showWalls },
+                        ) { Text("Walls", fontSize = 12.sp, maxLines = 1, color = if (showWalls) AccentBlue else HudMuted) }
+                        TextButton(
+                            contentPadding = compactPad,
+                            onClick = { showMinimap = !showMinimap },
+                        ) { Text("Map", fontSize = 12.sp, maxLines = 1, color = if (showMinimap) AccentBlue else HudMuted) }
+                        TextButton(
+                            contentPadding = compactPad,
                             onClick = onSwitchToLiveAr,
                             modifier = Modifier.testTag("switch_to_live_ar_button"),
                         ) {
-                            Text("AR", color = AccentBlue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("AR", color = AccentBlue, fontSize = 12.sp, maxLines = 1, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -697,7 +739,8 @@ fun RoomViewportScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val cuboidSubtitle = activeShellBounds?.let { sb ->
+                    val displayShell = activeShellBounds ?: deriveCuboidBounds(layout)
+                    val cuboidSubtitle = displayShell?.let { sb ->
                         " · Cuboid %.1fx%.1fx%.1fm".format(sb.widthM, sb.lengthM, sb.heightM)
                     }.orEmpty()
                     Text(
@@ -1036,12 +1079,40 @@ fun RoomViewportScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Button(
-                            onClick = { showPicker = true },
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentBlue, contentColor = Color.White),
-                            shape = RoundedCornerShape(8.dp),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text("Browse", fontSize = 13.sp)
+                            Button(
+                                onClick = { showPicker = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentBlue, contentColor = Color.White),
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                Text("Browse", fontSize = 13.sp)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .background(Color(0xFF232A36), RoundedCornerShape(8.dp))
+                                    .border(1.dp, HudBorder, RoundedCornerShape(8.dp))
+                                    .padding(2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                for ((label, modeOption) in listOf("Orbit" to NavMode.ORBIT, "Pan" to NavMode.PAN)) {
+                                    val active = navMode == modeOption
+                                    Surface(
+                                        color = if (active) AccentBlue else Color.Transparent,
+                                        shape = RoundedCornerShape(6.dp),
+                                        modifier = Modifier.clickable { navMode = modeOption },
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            color = if (active) Color.White else HudMuted,
+                                            fontSize = 11.sp,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             TextButton(
@@ -1196,6 +1267,11 @@ fun RoomViewportScreen(
     }
 }
 
+private enum class NavMode {
+    ORBIT,
+    PAN,
+}
+
 private enum class GestureMode {
     DRAG_ITEM,
     PENDING_ORBIT,
@@ -1236,6 +1312,21 @@ private fun isNearPlacement(point: Pair<Float, Float>, p: Placement): Boolean {
     val radius = maxOf(0.6f, hypot(halfW.toDouble(), halfD.toDouble()).toFloat())
     val dist = hypot((point.first - p.x).toDouble(), (point.second - p.z).toDouble()).toFloat()
     return dist <= radius
+}
+
+private fun deriveCuboidBounds(layout: RoomLayout): ShellBounds? {
+    if (layout.corners.size != 4 || layout.walls.size != 4) return null
+    val cornerMap = layout.corners.associateBy { it.id }
+    val w0 = layout.walls[0]
+    val w1 = layout.walls[1]
+    val a0 = cornerMap[w0.startCornerId] ?: return null
+    val b0 = cornerMap[w0.endCornerId] ?: return null
+    val a1 = cornerMap[w1.startCornerId] ?: return null
+    val b1 = cornerMap[w1.endCornerId] ?: return null
+    val width = hypot((b0.x - a0.x).toDouble(), (b0.z - a0.z).toDouble()).toFloat()
+    val length = hypot((b1.x - a1.x).toDouble(), (b1.z - a1.z).toDouble()).toFloat()
+    if (width < 0.1f || length < 0.1f) return null
+    return ShellBounds(widthM = width, lengthM = length, heightM = layout.ceilingHeight.valueM)
 }
 
 private fun sha256Hex(bytes: ByteArray): String {
