@@ -1247,13 +1247,17 @@ fun RoomViewportScreen(
             },
             onDismiss = { showReconDialog = false },
             onAcceptProposal = { proposal ->
-                pendingImportedProposal = proposal
-                true
+                // Furniture alone can still be merged into the current room.
+                val usable = editorState.canReplaceWith(proposal) || proposal.proposedObstacles.isNotEmpty()
+                if (usable) pendingImportedProposal = proposal
+                usable
             },
         )
     }
 
     pendingImportedProposal?.let { imported ->
+        val canReplace = remember(imported) { editorState.canReplaceWith(imported) }
+        var mergeRefused by remember(imported) { mutableStateOf(false) }
         AlertDialog(
             containerColor = Color(0xFF181D25),
             titleContentColor = HudText,
@@ -1262,29 +1266,45 @@ fun RoomViewportScreen(
             title = { Text("Import room proposal") },
             text = {
                 Text(
-                    "Replace the current room shell with ${imported.proposedWalls.size} wall(s) and " +
-                        "${imported.proposedObstacles.size} obstacle(s), or merge keeping confirmed items?",
+                    when {
+                        mergeRefused -> "This draft cannot be merged with your current room, so nothing was changed."
+                        canReplace ->
+                            "Replace the current room shell with ${imported.proposedWalls.size} wall(s) and " +
+                                "${imported.proposedObstacles.size} obstacle(s), or merge keeping confirmed items?"
+                        else ->
+                            "This draft has no usable room shape, so it cannot replace your room. " +
+                                "Merge its ${imported.proposedObstacles.size} obstacle(s) into the current one?"
+                    },
                 )
             },
             confirmButton = {
                 Button(
+                    enabled = canReplace,
                     onClick = {
-                        editorState.replaceWithProposal(imported)
-                        activeShellBounds = imported.shellBounds
+                        if (editorState.replaceWithProposal(imported)) {
+                            activeShellBounds = imported.shellBounds
+                            cameraRecenterTick += 1
+                        }
                         pendingImportedProposal = null
                         stateTick += 1
-                        cameraRecenterTick += 1
                     },
                 ) { Text("Replace current room") }
             },
             dismissButton = {
-                TextButton(
-                    onClick = {
-                        editorState.mergeProposal(imported)
-                        pendingImportedProposal = null
-                        stateTick += 1
-                    },
-                ) { Text("Merge keeping confirmed", color = HudText) }
+                if (mergeRefused) {
+                    TextButton(onClick = { pendingImportedProposal = null }) { Text("Close", color = HudText) }
+                } else {
+                    TextButton(
+                        onClick = {
+                            if (editorState.mergeProposal(imported)) {
+                                pendingImportedProposal = null
+                                stateTick += 1
+                            } else {
+                                mergeRefused = true
+                            }
+                        },
+                    ) { Text("Merge keeping confirmed", color = HudText) }
+                }
             },
         )
     }

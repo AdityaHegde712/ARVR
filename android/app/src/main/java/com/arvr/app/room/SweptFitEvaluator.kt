@@ -28,11 +28,16 @@ class SweptFitEvaluator(
 
     /**
      * Evaluates a continuous motion from [start] to [end] (linear pivot drag + linear yaw unwrap).
+     *
+     * With [leavingOverlaps], whatever [start] already overlaps does not block the motion, so a piece that
+     * ended up inside something can be taken out again. Anything else still blocks. That answers whether the
+     * motion is allowed, not whether the piece fits at [end]: ask [evaluate] for that.
      */
     fun evaluateSweep(
         layout: RoomLayout,
         start: Placement,
         end: Placement,
+        leavingOverlaps: Boolean = false,
     ): FitResult {
         val blockReasons = mutableListOf<String>()
         val cautionReasons = mutableListOf<String>()
@@ -53,7 +58,7 @@ class SweptFitEvaluator(
         val sweepTop = max(startTop, endTop)
 
         // 1. Floor polygon containment (start & end) and wall edge intersection (swept).
-        checkRoomWallsAndContainment(layout, motion, effectiveMargin, blockReasons, cautionReasons)
+        checkRoomWallsAndContainment(layout, motion, effectiveMargin, leavingOverlaps, blockReasons, cautionReasons)
         checkWallAndCeilingEvidence(layout, cautionReasons)
 
         // 2. Observed floor coverage (empty = CAUTION, never assumed free).
@@ -79,7 +84,7 @@ class SweptFitEvaluator(
             }
             val isConfirmed = obstacle.evidence.review == Review.CONFIRMED
 
-            val hardHit = testSweepAgainstObb(motion, obsBox, obsUncertainty)
+            val hardHit = testHardContact(motion, obsBox, obsUncertainty, leavingOverlaps)
             if (hardHit == SweepOutcome.CONTACT) {
                 when {
                     obstacle.disposition == ObstacleDisposition.PLANNED_REMOVAL -> cautionReasons.add(
@@ -119,7 +124,7 @@ class SweptFitEvaluator(
             if (!bandsOverlap(sweepBottom, sweepTop, otherBottom, otherTop)) continue
 
             val otherBox = placementToObb(other)
-            when (testSweepAgainstObb(motion, otherBox, 0.0)) {
+            when (testHardContact(motion, otherBox, 0.0, leavingOverlaps)) {
                 SweepOutcome.CONTACT -> {
                     blockReasons.add("Collides with placed item '${other.id}'.")
                     continue
@@ -201,6 +206,7 @@ class SweptFitEvaluator(
         layout: RoomLayout,
         motion: SweepMotion,
         effectiveMargin: Double,
+        leavingOverlaps: Boolean,
         blockReasons: MutableList<String>,
         cautionReasons: MutableList<String>,
     ) {
@@ -213,6 +219,8 @@ class SweptFitEvaluator(
         // Ensure all corners of start and end poses are inside the outer polygon.
         val startObb = motion.obbAt(0.0)
         val endObb = motion.obbAt(1.0)
+        // A piece that is already (partly) outside has to cross a wall to get back in.
+        if (leavingOverlaps && !allCornersInside(startObb, polygon)) return
         if (!allCornersInside(startObb, polygon) || !allCornersInside(endObb, polygon)) {
             blockReasons.add("Placement extends outside room floor polygon.")
         }
@@ -223,7 +231,7 @@ class SweptFitEvaluator(
             val b = polygon[(i + 1) % polygon.size]
             val edgeBox = segmentToObb(a.x.toDouble(), a.z.toDouble(), b.x.toDouble(), b.z.toDouble())
 
-            when (testSweepAgainstObb(motion, edgeBox, 0.0)) {
+            when (testHardContact(motion, edgeBox, 0.0, leavingOverlaps)) {
                 SweepOutcome.CONTACT -> {
                     blockReasons.add("Crosses room wall edge (${a.id}-${b.id}).")
                     continue
@@ -543,6 +551,26 @@ class SweptFitEvaluator(
             if (outcome == SweepOutcome.UNRESOLVED) worst = SweepOutcome.UNRESOLVED
         }
         return worst
+    }
+
+    /**
+     * Hard contact along [motion]. With [leavingOverlaps], a [target] the piece already sits in is ignored.
+     * Merely touching it is not sitting in it: otherwise a piece pushed against a wall could slip through.
+     * A touching piece may slide away, but never more than [TOUCH_TOLERANCE_M] further in.
+     */
+    private fun testHardContact(
+        motion: SweepMotion,
+        target: Obb2D,
+        inflation: Double,
+        leavingOverlaps: Boolean,
+    ): SweepOutcome {
+        val start = motion.obbAt(0.0)
+        if (!leavingOverlaps || !sweptObbIntersects(start, 0.0, 0.0, target, inflation)) {
+            return testSweepAgainstObb(motion, target, inflation)
+        }
+        val touching = inflation - TOUCH_TOLERANCE_M
+        if (sweptObbIntersects(start, 0.0, 0.0, target, touching)) return SweepOutcome.SAFE
+        return testSweepAgainstObb(motion, target, touching)
     }
 
     /**
@@ -868,6 +896,7 @@ class SweptFitEvaluator(
         const val MAX_BISECTION_DEPTH: Int = 20
         const val MIN_ANGULAR_DISPLACEMENT_M: Double = 0.001
         const val DOOR_HALF_THICKNESS_M: Double = 0.02
+        const val TOUCH_TOLERANCE_M: Double = 0.001
         const val OBSERVED_FLOOR_GRID_STEP_M: Double = 0.05
         const val MAX_OBSERVED_FLOOR_TIME_STEPS: Int = 200
         const val DELIVERY_PATH_UNCHECKED: String = "Delivery path unchecked."
