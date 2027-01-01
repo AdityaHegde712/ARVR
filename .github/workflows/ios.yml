@@ -1,0 +1,27 @@
+name: iOS
+
+on:
+  push:
+    branches: ["feat/ios-version-furniture-app-97c6", "ci/ios-mac-build"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test RoomCore
+        run: swift test --package-path ios
+      # Also runs after failing tests, so one run shows everything that is wrong.
+      - name: Build the app, unsigned
+        if: ${{ !cancelled() }}
+        run: >-
+          xcodebuild build
+          -project ios/App/ARVR.xcodeproj
+          -scheme ARVR
+          -destination "generic/platform=iOS Simulator"
+          CODE_SIGNING_ALLOWED=NO
