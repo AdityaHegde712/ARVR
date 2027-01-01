@@ -1,4 +1,4 @@
-﻿import numpy as np
+import numpy as np
 import pytest
 
 from recon.geometry import align_frame, calibrate_scale, error_bound, floor_plane, observed_floor, signed_area_xz

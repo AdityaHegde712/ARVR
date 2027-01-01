@@ -1,0 +1,18 @@
+# Default text files to LF across macOS, Linux, and Windows
+* text=auto eol=lf
+
+# Windows batch and PowerShell scripts
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary assets (no line-ending conversion)
+*.glb binary
+*.jar binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+*.tflite binary
+*.zip binary
+*.pdf binary
