@@ -71,6 +71,49 @@ final class FurnishedScanTests: XCTestCase {
         XCTAssertEqual(result.reasons, ["Footprint crosses UNKNOWN area where a removed item stood."])
     }
 
+    func testTinyFootprintCrossingGapBetweenObservedRegions() {
+        var room = clearRoom()
+        var start = item
+        start.x = 1
+        start.bounds = ModelBounds(minX: -0.005, minY: 0, minZ: -0.005,
+                                   maxX: 0.005, maxY: 0.1, maxZ: 0.005)
+        var end = start
+        end.x = 2
+        let evaluator = SweptFitEvaluator()
+
+        // The old 5 cm steps sampled x = 1 and 1.05, missing this 2 mm gap.
+        room.observedFloor = [strip(0, 1.024), strip(1.026, 4)]
+        XCTAssertEqual(evaluator.evaluate(room, start).verdict, .clear)
+        XCTAssertEqual(evaluator.evaluate(room, end).verdict, .clear)
+        for (a, b) in [(start, end), (end, start)] {
+            let result = evaluator.evaluateSweep(room, from: a, to: b)
+            XCTAssertEqual(result.verdict, .caution)
+            XCTAssertEqual(result.reasons, ["Unobserved floor hole / gap under swept footprint."])
+        }
+
+        room.observedFloor = [strip(0, 1.025), strip(1.025, 4)]
+        XCTAssertEqual(evaluator.evaluateSweep(room, from: start, to: end).verdict, .clear)
+    }
+
+    func testTurnSweepsOutsideObservedFloorDespiteCoveredEndpoints() {
+        var room = clearRoom()
+        room.observedFloor = [strip(1.5, 2.5)]
+        var end = item
+        end.yawDeg = 90
+        let evaluator = SweptFitEvaluator()
+        XCTAssertEqual(evaluator.evaluate(room, item).verdict, .clear)
+        XCTAssertEqual(evaluator.evaluate(room, end).verdict, .clear)
+        // At 45 degrees the square extends 0.566 m from its centre.
+        XCTAssertEqual(evaluator.evaluateSweep(room, from: item, to: end).verdict, .caution)
+    }
+
+    private func strip(_ left: Float, _ right: Float) -> Polygon {
+        Polygon(vertices: [
+            Corner(id: "a", x: left, z: 0), Corner(id: "b", x: right, z: 0),
+            Corner(id: "c", x: right, z: -4), Corner(id: "d", x: left, z: -4),
+        ])
+    }
+
     func testObstaclePlannedForRemovalWarnsInsteadOfBlocking() {
         var room = clearRoom()
         room.obstacles = [Obstacle(

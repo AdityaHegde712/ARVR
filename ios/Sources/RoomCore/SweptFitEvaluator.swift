@@ -16,9 +16,6 @@ public struct SweptFitEvaluator {
     private static let maxBisectionDepth = 20
     private static let minAngularDisplacementM = 0.001
     private static let doorHalfThicknessM = 0.02
-    private static let floorGridStepM = 0.05
-    private static let maxFloorTimeSteps = 200
-    private static let maxGridSteps = 2000.0
 
     private let baseClearanceM: Double
     private let clearEnabled: Bool
@@ -218,11 +215,23 @@ public struct SweptFitEvaluator {
 
     // MARK: - Observed floor
 
-    private struct FloorEdge {
-        let box: Box
-        let start: Point
-        let end: Point
-        let normal: Point
+    /// Canonical endpoint order lets adjacent regions share an edge regardless of winding or IDs.
+    private struct FloorEdge: Hashable {
+        let a: Point
+        let b: Point
+
+        init(_ p: Point, _ q: Point) {
+            let ordered = p.x < q.x || (p.x == q.x && p.z <= q.z)
+            a = ordered ? p : q
+            b = ordered ? q : p
+        }
+
+        var box: Box { Box(from: a, to: b) }
+
+        func crossesRay(from point: Point) -> Bool {
+            guard (a.z > point.z) != (b.z > point.z) else { return false }
+            return point.x < a.x + (point.z - a.z) * (b.x - a.x) / (b.z - a.z)
+        }
     }
 
     private func checkObservedFloor(_ layout: RoomLayout, _ motion: SweepMotion, _ findings: inout Findings) {
@@ -232,20 +241,32 @@ public struct SweptFitEvaluator {
             return
         }
 
-        let distance = hypot(motion.end.x - motion.start.x, motion.end.z - motion.start.z)
-        let travel = distance + abs(motion.yawDelta) * motion.cornerRadius
-        // Clamped before converting, because Int() traps on numbers that do not fit.
-        let wantedSteps = min((travel / Self.floorGridStepM).rounded(.up), Double(Self.maxFloorTimeSteps))
-        let steps = travel <= eps ? 0 : max(1, Int(wantedSteps))
-        let edges = floor.flatMap { Self.edges(of: $0) }
+        // The swept footprint is connected. If it starts inside and never touches the
+        // boundary, it stays inside. An unresolved rotation cannot prove coverage.
+        let start = motion.box(at: 0).center
+        func covers(_ edges: [FloorEdge]) -> Bool {
+            var inside = false
+            for edge in edges {
+                if edge.crossesRay(from: start) { inside.toggle() }
+                if sweep(motion, against: edge.box, inflation: eps) != .safe { return false }
+            }
+            return inside
+        }
 
-        for step in 0...steps {
-            let box = motion.box(at: steps == 0 ? 0 : Double(step) / Double(steps))
-            if !isCovered(box, by: floor) || edges.contains(where: { leavesGap($0, under: box, in: floor) }) {
-                findings.cautions.append("Unobserved floor hole / gap under swept footprint.")
-                return
+        var boundary = Set<FloorEdge>()
+        for region in floor {
+            let edges = Self.edges(of: region)
+            if covers(edges) { return }
+            // Exact shared seams cancel. Odd coverage implies at least one observed
+            // region everywhere, even when polygons overlap. Never snap a small gap shut.
+            if floor.count > 1 {
+                for edge in edges {
+                    if !boundary.insert(edge).inserted { boundary.remove(edge) }
+                }
             }
         }
+        if !boundary.isEmpty && covers(Array(boundary)) { return }
+        findings.cautions.append("Unobserved floor hole / gap under swept footprint.")
     }
 
     /// Floor under something that was removed has never been seen, so it must not be CLEAR.
@@ -266,60 +287,8 @@ public struct SweptFitEvaluator {
         vertices.indices.compactMap { index in
             let a = Point(vertices[index])
             let b = Point(vertices[(index + 1) % vertices.count])
-            let length = hypot(b.x - a.x, b.z - a.z)
-            guard length > eps else { return nil }
-            let normal = Point(x: (b.z - a.z) / length, z: -(b.x - a.x) / length)
-            return FloorEdge(box: Box(from: a, to: b), start: a, end: b, normal: normal)
+            return a == b ? nil : FloorEdge(a, b)
         }
-    }
-
-    private func isCovered(_ box: Box, by floor: [[Corner]]) -> Bool {
-        // The corners settle most cases without checking the whole grid.
-        guard box.corners.allSatisfy({ Self.isObserved($0.x, $0.z, floor) }) else { return false }
-        guard let columns = Self.gridSteps(along: box.halfX * 2),
-              let rows = Self.gridSteps(along: box.halfZ * 2)
-        else { return false }
-        for column in 0...columns {
-            let u = box.halfX * (2 * Double(column) / Double(columns) - 1)
-            for row in 0...rows {
-                let v = box.halfZ * (2 * Double(row) / Double(rows) - 1)
-                let point = box.point(u, v)
-                if !Self.isObserved(point.x, point.z, floor) { return false }
-            }
-        }
-        return true
-    }
-
-    /// Finds holes smaller than the grid: where a floor edge runs under the furniture, both of its
-    /// sides must be observed. Seams between adjoining regions pass, real gaps do not.
-    private func leavesGap(_ edge: FloorEdge, under box: Box, in floor: [[Corner]]) -> Bool {
-        guard box.touches(edge.box, movingBy: .zero, inflation: 0) else { return false }
-        guard let steps = Self.gridSteps(along: edge.box.halfX * 2) else { return true }
-        let samples = max(2, steps)
-        let probe = 1e-3
-        for sample in 0...samples {
-            let t = Double(sample) / Double(samples)
-            let x = edge.start.x + (edge.end.x - edge.start.x) * t
-            let z = edge.start.z + (edge.end.z - edge.start.z) * t
-            guard box.contains(x, z) else { continue }
-            let dx = edge.normal.x * probe
-            let dz = edge.normal.z * probe
-            if !Self.isObserved(x + dx, z + dz, floor) || !Self.isObserved(x - dx, z - dz, floor) {
-                return true
-            }
-        }
-        return false
-    }
-
-    /// Nil when the length is too large to check, which callers treat as unobserved floor. Without the
-    /// limit, a scan with absurd coordinates could hang or crash the app.
-    private static func gridSteps(along lengthM: Double) -> Int? {
-        let steps = (lengthM / floorGridStepM).rounded(.up)
-        return steps <= maxGridSteps ? max(1, Int(steps)) : nil
-    }
-
-    private static func isObserved(_ x: Double, _ z: Double, _ floor: [[Corner]]) -> Bool {
-        floor.contains { contains($0, x, z) }
     }
 
     // MARK: - Doors
@@ -523,7 +492,7 @@ public struct SweptFitEvaluator {
 
 private let eps = 1e-9
 
-private struct Point {
+private struct Point: Hashable {
     let x: Double
     let z: Double
 
@@ -602,7 +571,7 @@ private struct Box {
 
     init(from a: Point, to b: Point) {
         let length = hypot(b.x - a.x, b.z - a.z)
-        let axis = length > eps
+        let axis = length > 0
             ? Point(x: (b.x - a.x) / length, z: (b.z - a.z) / length)
             : Point(x: 1, z: 0)
         self.init(
@@ -624,11 +593,6 @@ private struct Box {
 
     var corners: [Point] {
         [point(-halfX, -halfZ), point(halfX, -halfZ), point(halfX, halfZ), point(-halfX, halfZ)]
-    }
-
-    func contains(_ x: Double, _ z: Double) -> Bool {
-        let offset = Point(x: x - center.x, z: z - center.z)
-        return abs(offset.dot(axisX)) <= halfX + eps && abs(offset.dot(axisZ)) <= halfZ + eps
     }
 
     private func reach(along axis: Point) -> Double {
